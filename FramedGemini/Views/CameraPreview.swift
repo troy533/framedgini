@@ -25,5 +25,12 @@ struct CameraPreview: UIViewRepresentable {
         var videoPreviewLayer: AVCaptureVideoPreviewLayer {
             layer as! AVCaptureVideoPreviewLayer
         }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if let connection = videoPreviewLayer.connection, connection.isVideoOrientationSupported {
+                connection.videoOrientation = .portrait
+            }
+        }
     }
 }
