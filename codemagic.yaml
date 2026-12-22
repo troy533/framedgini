@@ -1,0 +1,44 @@
+workflows:
+  mac_mini_m2:
+    name: FramedGemini unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+
+      - name: Generate Xcode project
+        script: xcodegen generate
+
+      - name: Build unsigned Release archive
+        script: |
+          xcodebuild archive \
+            -project FramedGemini.xcodeproj \
+            -scheme FramedGemini \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$CM_BUILD_DIR/build/ios/xcarchive/FramedGemini.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package Payload into FramedGemini.ipa
+        script: |
+          set -euo pipefail
+          APP="$CM_BUILD_DIR/build/ios/xcarchive/FramedGemini.xcarchive/Products/Applications/FramedGemini.app"
+          test -d "$APP"
+          rm -rf "$CM_BUILD_DIR/build/ios/ipa/Payload"
+          mkdir -p "$CM_BUILD_DIR/build/ios/ipa/Payload"
+          cp -R "$APP" "$CM_BUILD_DIR/build/ios/ipa/Payload/"
+          rm -f "$CM_BUILD_DIR/build/ios/ipa/FramedGemini.ipa"
+          (cd "$CM_BUILD_DIR/build/ios/ipa" && zip -qry FramedGemini.ipa Payload)
+          ls -lh "$CM_BUILD_DIR/build/ios/ipa/FramedGemini.ipa"
+
+    artifacts:
+      - build/ios/ipa/*.ipa
