@@ -1,239 +1,292 @@
 import SwiftUI
+import UIKit
 
-// MARK: - Score badge
+/// "Ask Gemini Shot Coach" panel: sends the frame to Gemini (or uses local offline advice),
+/// then suggests a film look, adjustments, effects and frame.
+struct CoachPanel: View {
+    @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.dismiss) private var dismiss
 
-/// Rounded bold score badge. Amber while adjusting, emerald with glow when ready (score >= 8).
-struct ScoreBadge: View {
-    let score: Double?
+    let image: UIImage?
+    let framingRect: CGRect
+    let viewAspect: CGFloat
+    let horizonLevel: Bool
+    let onApply: ((ShotCoachAdvice) -> Void)?
 
-    private var value: Double { score ?? 0 }
-    private var ready: Bool { value >= 8 }
-    private var accent: Color { CoachTheme.accent(ready: ready) }
+    @State private var advice: ShotCoachAdvice?
+    @State private var isLoading = false
+    @State private var infoNote: String?
+    @State private var usedOffline = false
 
-    var body: some View {
-        HStack(spacing: 7) {
-            Circle()
-                .fill(accent)
-                .frame(width: 8, height: 8)
-                .shadow(color: accent.opacity(0.9), radius: ready ? 6 : 3)
-            Text(score.map { String(format: "%.1f", $0) } ?? "--")
-                .font(.system(size: 22, weight: .heavy, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .contentTransition(.numericText())
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .glassCapsule()
-        .overlay {
-            Capsule().stroke(accent.opacity(ready ? 0.7 : 0), lineWidth: 1)
-        }
-        .shadow(color: ready ? accent.opacity(0.55) : .clear, radius: 14)
-        .animation(.spring(response: 0.32, dampingFraction: 0.8), value: score)
-        .animation(.easeOut(duration: 0.25), value: ready)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(score.map { "Composition score \(String(format: "%.1f", $0)) out of 10" } ?? "Composition score not ready")
-    }
-}
-
-// MARK: - Directional arrow
-
-/// Animated high-contrast direction arrow floating in the center of the view.
-struct CoachArrowView: View {
-    let arrow: CoachArrow
-    let ready: Bool
-
-    @State private var pulsing = false
-
-    private var accent: Color { CoachTheme.accent(ready: ready) }
-
-    private var symbol: String {
-        switch arrow {
-        case .left: return "arrow.left"
-        case .right: return "arrow.right"
-        case .up: return "arrow.up"
-        case .down: return "arrow.down"
-        case .zoomIn: return "plus.magnifyingglass"
-        case .zoomOut: return "minus.magnifyingglass"
-        case .perfect: return "checkmark"
-        }
-    }
-
-    private var nudge: CGSize {
-        switch arrow {
-        case .left: return CGSize(width: -14, height: 0)
-        case .right: return CGSize(width: 14, height: 0)
-        case .up: return CGSize(width: 0, height: -14)
-        case .down: return CGSize(width: 0, height: 14)
-        case .zoomIn, .zoomOut, .perfect: return .zero
-        }
-    }
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 46, weight: .black, design: .rounded))
-            .foregroundStyle(.white)
-            .frame(width: 96, height: 96)
-            .glass(Circle())
-            .overlay {
-                Circle().stroke(accent.opacity(0.8), lineWidth: 1.5)
-            }
-            .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
-            .shadow(color: accent.opacity(0.45), radius: ready ? 20 : 10)
-            .scaleEffect(pulsing ? 1.05 : 0.95)
-            .offset(nudge)
-            .animation(.spring(response: 0.30, dampingFraction: 0.72), value: arrow)
-            .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulsing)
-            .onAppear { pulsing = true }
-            .accessibilityHidden(true)
-    }
-}
-
-// MARK: - Framing reticle
-
-/// Subtle corner-bracket framing guide in the center of the preview.
-struct ReticleView: View {
     var body: some View {
         ZStack {
-            ReticleCorners(cornerLength: 26)
-                .stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                .frame(width: 250, height: 330)
-                .shadow(color: .black.opacity(0.35), radius: 3)
-            Circle()
-                .fill(Color.white.opacity(0.4))
-                .frame(width: 4, height: 4)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
+            Theme.studio.ignoresSafeArea()
+            RadialGradient(
+                colors: [Theme.amber.opacity(0.18), .clear],
+                center: .topTrailing,
+                startRadius: 10,
+                endRadius: 460
+            )
+            .ignoresSafeArea()
 
-struct ReticleCorners: Shape {
-    var cornerLength: CGFloat = 26
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-
-        // Top-left
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY + cornerLength))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.minX + cornerLength, y: rect.minY))
-
-        // Top-right
-        path.move(to: CGPoint(x: rect.maxX - cornerLength, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + cornerLength))
-
-        // Bottom-right
-        path.move(to: CGPoint(x: rect.maxX, y: rect.maxY - cornerLength))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.maxX - cornerLength, y: rect.maxY))
-
-        // Bottom-left
-        path.move(to: CGPoint(x: rect.minX + cornerLength, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - cornerLength))
-
-        return path
-    }
-}
-
-// MARK: - Coaching tip pill
-
-/// Compact Hebrew RTL coaching pill. Max 5-6 words, one line.
-struct TipPill: View {
-    let tip: String
-    let ready: Bool
-    var isLoading: Bool = false
-
-    private var accent: Color { CoachTheme.accent(ready: ready) }
-
-    var body: some View {
-        HStack(spacing: 9) {
-            if isLoading {
-                ProgressView()
-                    .progressViewStyle(.circular)
-                    .tint(accent)
-                    .scaleEffect(0.7)
-                    .frame(width: 16, height: 16)
-            } else {
-                Circle()
-                    .fill(accent)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: accent.opacity(0.9), radius: ready ? 6 : 3)
-            }
-            Text(tip)
-                .font(.system(size: 17, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .multilineTextAlignment(.trailing)
-                .environment(\.layoutDirection, .rightToLeft)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .glassCapsule()
-        .overlay {
-            Capsule().stroke(accent.opacity(ready ? 0.6 : 0.25), lineWidth: 1)
-        }
-        .shadow(color: ready ? accent.opacity(0.45) : .clear, radius: 14)
-        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: tip)
-        .animation(.easeOut(duration: 0.25), value: ready)
-    }
-}
-
-// MARK: - Status pill (errors and connection notes)
-
-struct StatusPill: View {
-    let text: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(CoachTheme.amber)
-            Text(text)
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .glassCapsule()
-    }
-}
-
-// MARK: - Glass chip button
-
-/// Compact glass pill chip used for flash, coach toggle and zoom chips.
-struct GlassChipButton<Label: View>: View {
-    let active: Bool
-    let accent: Color
-    let action: () -> Void
-    @ViewBuilder var label: () -> Label
-
-    var body: some View {
-        Button(action: action) {
-            label()
-                .foregroundStyle(active ? Color.black : Color.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background {
-                    ZStack {
-                        Capsule().fill(.ultraThinMaterial)
-                        Capsule().fill(CoachTheme.ink)
-                        if active {
-                            Capsule().fill(accent.opacity(0.92))
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    header
+                    askCard
+                    if let advice {
+                        adviceCard(advice)
                     }
-                    .overlay {
-                        Capsule().stroke(Color.white.opacity(active ? 0.25 : 0.15), lineWidth: 1)
-                    }
+                    footerNote
                 }
-                .shadow(color: active ? accent.opacity(0.45) : .clear, radius: 10)
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 30)
+            }
         }
-        .buttonStyle(.plain)
-        .animation(.spring(response: 0.28, dampingFraction: 0.8), value: active)
+        .preferredColorScheme(.dark)
+    }
+
+    private var header: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Shot Coach")
+                    .font(Theme.serif(30, weight: .bold))
+                    .foregroundStyle(.white)
+                Text("Gemini reads the light and framing, then suggests a look, grade, effects, and frame.")
+                    .font(Theme.sans(13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 10)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .glass(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close shot coach")
+        }
+    }
+
+    private var askCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("What does Framed see?")
+                .font(Theme.serif(24, weight: .semibold))
+                .foregroundStyle(Theme.creamInk)
+            Text(askSubtitle)
+                .font(Theme.sans(13, weight: .medium))
+                .foregroundStyle(Theme.creamInk.opacity(0.72))
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                ask()
+            } label: {
+                HStack(spacing: 8) {
+                    if isLoading {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .tint(.black)
+                            .scaleEffect(0.8)
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 14, weight: .bold))
+                    }
+                    Text(isLoading ? "Gemini is looking…" : "Ask Gemini Shot Coach")
+                        .font(Theme.rounded(15, weight: .heavy))
+                }
+                .foregroundStyle(.black)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(Capsule().fill(Theme.yellow))
+                .shadow(color: Theme.yellow.opacity(0.35), radius: 12, y: 4)
+            }
+            .buttonStyle(.plain)
+            .disabled(isLoading)
+
+            if let infoNote {
+                Text(infoNote)
+                    .font(Theme.sans(12, weight: .medium))
+                    .foregroundStyle(Theme.creamInk.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(Theme.cream)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+    }
+
+    private var askSubtitle: String {
+        if settings.offlineMode {
+            return "Offline mode is on. Gemini gives local advice: framing hints and a balanced film recipe."
+        }
+        if !settings.hasKey {
+            return "Add your free Google AI Studio key in Settings for full Gemini advice. Without a key, local advice still works."
+        }
+        return "Uses \(settings.model.name) with your key from Keychain. Free, with no limits."
+    }
+
+    private func adviceCard(_ advice: ShotCoachAdvice) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Theme.yellow.opacity(0.22))
+                        .frame(width: 56, height: 56)
+                    Text(String(format: "%.1f", advice.compositionScore))
+                        .font(Theme.rounded(18, weight: .heavy))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.creamInk)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(advice.framingTip)
+                        .font(Theme.serif(21, weight: .bold))
+                        .foregroundStyle(Theme.creamInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(usedOffline ? "Offline advice" : "Gemini advice")
+                        .font(Theme.sans(11, weight: .semibold))
+                        .foregroundStyle(Theme.creamInk.opacity(0.55))
+                }
+            }
+
+            if !advice.summary.isEmpty {
+                Text(advice.summary)
+                    .font(Theme.sans(13, weight: .medium))
+                    .foregroundStyle(Theme.creamInk.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Divider().overlay(Theme.creamInk.opacity(0.12))
+
+            VStack(spacing: 8) {
+                adviceRow(label: "Film look", value: advice.look.name)
+                adviceRow(label: "Frame", value: advice.frameStyle.name)
+                adviceRow(label: "Grade", value: gradeSummary(advice))
+                adviceRow(label: "Grain", value: "\(Int((advice.grain * 100).rounded()))%")
+            }
+
+            if let onApply {
+                Button {
+                    onApply(advice)
+                    dismiss()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14, weight: .bold))
+                        Text("Apply suggestions")
+                            .font(Theme.rounded(15, weight: .heavy))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(Capsule().fill(Theme.studio))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(Theme.cream)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+    }
+
+    private func adviceRow(label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(Theme.sans(12, weight: .medium))
+                .foregroundStyle(Theme.creamInk.opacity(0.55))
+            Spacer()
+            Text(value)
+                .font(Theme.rounded(12, weight: .bold))
+                .foregroundStyle(Theme.creamInk)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func gradeSummary(_ advice: ShotCoachAdvice) -> String {
+        let parts: [String] = [
+            signed("EV", advice.exposure),
+            signed("C", advice.contrast),
+            signed("W", advice.warmth),
+            signed("V", advice.vibrance)
+        ]
+        return parts.joined(separator: " · ")
+    }
+
+    private func signed(_ name: String, _ value: Double) -> String {
+        String(format: "%@ %+.2f", name, value)
+    }
+
+    private var footerNote: some View {
+        HStack(alignment: .top, spacing: 7) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 10, weight: .bold))
+            Text("Your key stays in the iOS Keychain. Camera and editor work fully offline.")
+                .font(Theme.sans(12, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(.white.opacity(0.45))
+        .padding(.horizontal, 4)
+    }
+
+    // MARK: - Request
+
+    private func ask() {
+        guard !isLoading else { return }
+        isLoading = true
+        infoNote = nil
+
+        let source = image
+        let rect = framingRect
+        let aspect = viewAspect
+        let horizon = horizonLevel
+        let offline = settings.offlineMode
+        let key = settings.trimmedKey
+        let model = settings.model
+
+        Task {
+            let target = source.flatMap { $0.cropFramed(rect: rect, viewAspect: aspect) } ?? source
+
+            if offline || key.isEmpty {
+                let local = OfflineCoach.advice(for: target, framingRect: rect, horizonLevel: horizon)
+                await MainActor.run {
+                    advice = local
+                    usedOffline = true
+                    infoNote = offline
+                        ? "Offline mode is on. Showing local advice."
+                        : "Add a free Gemini API key in Settings for AI advice. Showing local advice."
+                    isLoading = false
+                }
+                return
+            }
+
+            do {
+                guard let target else { throw GeminiCoachService.CoachError.decoding }
+                let result = try await GeminiCoachService().analyze(image: target, apiKey: key, model: model)
+                await MainActor.run {
+                    advice = result
+                    usedOffline = false
+                    isLoading = false
+                }
+            } catch {
+                let local = OfflineCoach.advice(for: target, framingRect: rect, horizonLevel: horizon)
+                await MainActor.run {
+                    advice = local
+                    usedOffline = true
+                    infoNote = "Gemini was not reachable. Showing local advice."
+                    isLoading = false
+                }
+            }
+        }
     }
 }
