@@ -22,8 +22,9 @@ jobs:
           command: xcodegen generate
 
       - run:
-          name: Build unsigned Release archive
+          name: Build unsigned Release archive for generic iOS device
           command: |
+            set -euo pipefail
             xcodebuild archive \
               -project FramedGemini.xcodeproj \
               -scheme FramedGemini \
@@ -32,19 +33,40 @@ jobs:
               -archivePath build/ios/xcarchive/FramedGemini.xcarchive \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGNING_REQUIRED=NO
+            test -d build/ios/xcarchive/FramedGemini.xcarchive
+
+      - run:
+          name: Verify the built FramedGemini.app bundle
+          command: |
+            set -euo pipefail
+            APP="build/ios/xcarchive/FramedGemini.xcarchive/Products/Applications/FramedGemini.app"
+            test -d "$APP"
+            test -s "$APP/FramedGemini"
+            test -f "$APP/Info.plist"
+            test -f "$APP/Assets.car"
+            echo "App bundle contents:"
+            ls -la "$APP"
+            echo "IPA source app size:"
+            du -sh "$APP"
 
       - run:
           name: Package Payload into FramedGemini.ipa
           command: |
             set -euo pipefail
             APP="build/ios/xcarchive/FramedGemini.xcarchive/Products/Applications/FramedGemini.app"
-            test -d "$APP"
-            rm -rf build/ios/ipa/Payload
+            rm -rf build/ios/ipa
             mkdir -p build/ios/ipa/Payload
-            cp -R "$APP" build/ios/ipa/Payload/
+            cp -R "$APP" build/ios/ipa/Payload/FramedGemini.app
+            test ! -d build/ios/ipa/Payload/FramedGemini.app/Payload
+            test -s build/ios/ipa/Payload/FramedGemini.app/FramedGemini
+            test -f build/ios/ipa/Payload/FramedGemini.app/Info.plist
+            test -f build/ios/ipa/Payload/FramedGemini.app/Assets.car
             rm -f build/ios/ipa/FramedGemini.ipa
             (cd build/ios/ipa && zip -qry FramedGemini.ipa Payload)
-            ls -lh build/ios/ipa/FramedGemini.ipa
+            test -s build/ios/ipa/FramedGemini.ipa
+            SIZE=$(stat -f%z build/ios/ipa/FramedGemini.ipa)
+            echo "FramedGemini.ipa size: $SIZE bytes"
+            test "$SIZE" -gt 1048576
 
       - store_artifacts:
           path: build/ios/ipa
