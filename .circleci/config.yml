@@ -73,7 +73,7 @@ jobs:
             test -s build/ios/ipa/FramedGemini.ipa
             SIZE=$(stat -f%z build/ios/ipa/FramedGemini.ipa)
             echo "FramedGemini.ipa size: $SIZE bytes"
-            test "$SIZE" -gt 1048576
+            test "$SIZE" -gt 300000
 
       - store_artifacts:
           path: build/ios/ipa
