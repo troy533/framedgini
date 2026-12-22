@@ -1,1 +1,61 @@
-PLACEHOLDER
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build FramedGemini.ipa (unsigned)
+    runs-on: macos-13
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+
+      - name: Generate app icon assets
+        run: |
+          python3 -m pip install --user --quiet Pillow
+          python3 scripts/generate_app_icon.py
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned archive
+        run: |
+          xcodebuild archive \
+            -project FramedGemini.xcodeproj \
+            -scheme FramedGemini \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/FramedGemini.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package Payload into FramedGemini.ipa
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/FramedGemini.xcarchive/Products/Applications/FramedGemini.app"
+          test -d "$APP"
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          rm -f FramedGemini.ipa
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/FramedGemini.ipa" Payload)
+          ls -lh FramedGemini.ipa
+
+      - name: Upload FramedGemini.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FramedGemini-ipa
+          path: FramedGemini.ipa
+          if-no-files-found: error
