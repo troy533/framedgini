@@ -23,9 +23,13 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>FramedGemini uses the rear camera to preview and capture your photos, and to give live composition coaching.</string>
+	<string>FramedGemini uses the rear camera to preview and capture photos and to give live composition coaching.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>FramedGemini uses the motion sensor to help you level the horizon while framing a shot.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>FramedGemini saves the photos you capture to your Photo Library.</string>
+	<string>FramedGemini saves your edited photos to your Photo Library.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>FramedGemini lets you pick a photo from your library to edit.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchScreen</key>
