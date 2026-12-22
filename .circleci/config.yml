@@ -26,7 +26,10 @@ jobs:
 
       - run:
           name: Generate Xcode project
-          command: xcodegen generate
+          command: |
+            set -euo pipefail
+            xcodegen generate
+            test -f FramedGemini.xcodeproj/project.pbxproj
 
       - run:
           name: Build unsigned Release archive for generic iOS device
@@ -51,6 +54,9 @@ jobs:
             test -s "$APP/FramedGemini"
             test -f "$APP/Info.plist"
             test -f "$APP/Assets.car"
+            ICON_COUNT=$(find "$APP" -maxdepth 1 -name 'AppIcon*' -type f | wc -l | tr -d ' ')
+            test "$ICON_COUNT" -ge 1
+            echo "App icon files in bundle: $ICON_COUNT"
             echo "App bundle contents:"
             ls -la "$APP"
             echo "IPA source app size:"
@@ -65,6 +71,7 @@ jobs:
             mkdir -p build/ios/ipa/Payload
             cp -R "$APP" build/ios/ipa/Payload/FramedGemini.app
             test ! -d build/ios/ipa/Payload/FramedGemini.app/Payload
+            test ! -d build/ios/ipa/Payload/Payload
             test -s build/ios/ipa/Payload/FramedGemini.app/FramedGemini
             test -f build/ios/ipa/Payload/FramedGemini.app/Info.plist
             test -f build/ios/ipa/Payload/FramedGemini.app/Assets.car
