@@ -1,31 +1,52 @@
 import AVFoundation
 import Combine
 import CoreImage
+import CoreMotion
 import ImageIO
 import UIKit
 
-/// Owns the rear camera session: full-screen preview, smooth zoom, flash, high-res capture,
-/// and lightweight JPEG frame snapshots for the live coach.
+/// Owns the rear camera session: full-screen preview, zoom, flash, timer, RAW/ProRAW,
+/// live shutter/ISO readout, high-res capture, horizon level, and live frame publishing.
 final class CameraController: NSObject, ObservableObject {
     let session = AVCaptureSession()
 
     private let sessionQueue = DispatchQueue(label: "com.framedgemini.camera.session")
-    private let videoQueue = DispatchQueue(label: "com.framedgemini.camera.video")
+    private let videoQueue = DispatchQueue(label: "com.framedgemini.camera.video", qos: .userInitiated)
     private let photoOutput = AVCapturePhotoOutput()
     private let videoOutput = AVCaptureVideoDataOutput()
-    private let ciContext = CIContext()
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let motionManager = CMMotionManager()
 
     private var device: AVCaptureDevice?
     private var isConfigured = false
     private var latestFrame: CIImage?
-    private var photoCompletion: ((UIImage?) -> Void)?
+    private var lastPublishTime: CFTimeInterval = 0
+    private var photoCompletion: ((CapturedShot?) -> Void)?
+    private var pendingShot = PendingShot()
+    private var pendingTimerWorkItem: DispatchWorkItem?
+    private var readoutTimer: Timer?
+
+    private struct PendingShot {
+        var framingRect: CGRect = .zero
+        var viewAspect: CGFloat = 1
+        var aspect: CameraAspectRatio = .portrait34
+    }
 
     @Published var isAuthorized = false
     @Published var permissionDenied = false
     @Published var flashOn = false
+    @Published var timerOn = false
     @Published var zoomLevel: CGFloat = 1
     @Published var isCapturing = false
     @Published var lastError: String?
+    @Published var rawEnabled = false
+    @Published var rawAvailable = false
+    @Published var shutterText = "1/125"
+    @Published var isoText = "ISO 100"
+    @Published var liveFrame: UIImage?
+    @Published var frameID = 0
+    @Published var horizonLevel = true
+    @Published var timerCountdown = 0
 
     // MARK: - Permission
 
@@ -47,6 +68,7 @@ final class CameraController: NSObject, ObservableObject {
             isAuthorized = false
             permissionDenied = true
         }
+        startMotion()
     }
 
     // MARK: - Session lifecycle
@@ -62,9 +84,14 @@ final class CameraController: NSObject, ObservableObject {
                 self.session.startRunning()
             }
         }
+        startReadoutTimer()
     }
 
     func stop() {
+        stopReadoutTimer()
+        stopMotion()
+        pendingTimerWorkItem?.cancel()
+        pendingTimerWorkItem = nil
         sessionQueue.async { [weak self] in
             guard let self else { return }
             if self.session.isRunning {
@@ -83,8 +110,12 @@ final class CameraController: NSObject, ObservableObject {
             session.sessionPreset = .photo
         }
 
-        guard let backCamera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-            ?? AVCaptureDevice.default(for: .video) else {
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInWideAngleCamera],
+            mediaType: .video,
+            position: .back
+        )
+        guard let backCamera = discovery.devices.first ?? AVCaptureDevice.default(for: .video) else {
             report("No camera is available on this device.")
             return
         }
@@ -98,9 +129,14 @@ final class CameraController: NSObject, ObservableObject {
             session.addInput(input)
             device = backCamera
 
+            var rawOK = false
             if session.canAddOutput(photoOutput) {
                 session.addOutput(photoOutput)
                 photoOutput.maxPhotoQualityPrioritization = .quality
+                rawOK = photoOutput.isAppleProRAWSupported
+                if rawOK {
+                    photoOutput.isAppleProRAWEnabled = false
+                }
             }
 
             videoOutput.alwaysDiscardsLateVideoFrames = true
@@ -113,6 +149,9 @@ final class CameraController: NSObject, ObservableObject {
             }
 
             isConfigured = true
+            DispatchQueue.main.async { [weak self] in
+                self?.rawAvailable = rawOK
+            }
         } catch {
             report(error.localizedDescription)
         }
@@ -136,8 +175,9 @@ final class CameraController: NSObject, ObservableObject {
                 try device.lockForConfiguration()
                 defer { device.unlockForConfiguration() }
                 let maxZoom = min(device.maxAvailableVideoZoomFactor, 10)
-                let target = max(device.minAvailableVideoZoomFactor, min(level, maxZoom))
-                device.ramp(toVideoZoomFactor: target, withRate: 14)
+                let minZoom = max(device.minAvailableVideoZoomFactor, 0.5)
+                let target = max(minZoom, min(level, maxZoom))
+                device.ramp(toVideoZoomFactor: target, withRate: 12)
             } catch {
                 self.report(error.localizedDescription)
             }
@@ -150,26 +190,136 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
+    func toggleTimer() {
+        DispatchQueue.main.async { [weak self] in
+            self?.timerOn.toggle()
+        }
+    }
+
+    func setRaw(_ enabled: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            self?.rawEnabled = enabled
+        }
+        sessionQueue.async { [weak self] in
+            guard let self, self.photoOutput.isAppleProRAWSupported else { return }
+            self.photoOutput.isAppleProRAWEnabled = enabled
+        }
+    }
+
+    // MARK: - Live readout
+
+    private func startReadoutTimer() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.readoutTimer?.invalidate()
+            self.readoutTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+                self?.updateReadout()
+            }
+        }
+    }
+
+    private func stopReadoutTimer() {
+        DispatchQueue.main.async { [weak self] in
+            self?.readoutTimer?.invalidate()
+            self?.readoutTimer = nil
+        }
+    }
+
+    private func updateReadout() {
+        guard let device else { return }
+        let duration = CMTimeGetSeconds(device.exposureDuration)
+        if duration.isFinite, duration > 0 {
+            if duration < 1 {
+                let denominator = Int((1.0 / duration).rounded())
+                shutterText = "1/\(max(1, denominator))"
+            } else {
+                shutterText = String(format: "%.1fs", duration)
+            }
+        }
+        isoText = "ISO \(Int(device.iso.rounded()))"
+    }
+
+    // MARK: - Horizon level
+
+    private func startMotion() {
+        guard motionManager.isDeviceMotionAvailable, !motionManager.isDeviceMotionActive else { return }
+        motionManager.deviceMotionUpdateInterval = 0.15
+        motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let motion else { return }
+            self?.horizonLevel = abs(motion.attitude.roll) < 0.055
+        }
+    }
+
+    private func stopMotion() {
+        if motionManager.isDeviceMotionActive {
+            motionManager.stopDeviceMotionUpdates()
+        }
+    }
+
     // MARK: - Photo capture
 
-    func capturePhoto(completion: @escaping (UIImage?) -> Void) {
+    func capturePhoto(
+        framingRect: CGRect,
+        viewAspect: CGFloat,
+        aspect: CameraAspectRatio,
+        completion: @escaping (CapturedShot?) -> Void
+    ) {
         guard !isCapturing else { return }
-        isCapturing = true
-        photoCompletion = completion
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isCapturing = true
+            self.photoCompletion = completion
+            self.pendingShot = PendingShot(framingRect: framingRect, viewAspect: viewAspect, aspect: aspect)
+        }
 
-        let useFlash = flashOn
+        let useTimer = timerOn
+        if useTimer {
+            runTimerTick(remaining: 3)
+        } else {
+            triggerCapture()
+        }
+    }
+
+    private func runTimerTick(remaining: Int) {
+        DispatchQueue.main.async { [weak self] in
+            self?.timerCountdown = remaining
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if remaining > 1 {
+                self.runTimerTick(remaining: remaining - 1)
+            } else {
+                DispatchQueue.main.async { self.timerCountdown = 0 }
+                self.triggerCapture()
+            }
+        }
+        pendingTimerWorkItem?.cancel()
+        pendingTimerWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    private func triggerCapture() {
         sessionQueue.async { [weak self] in
-            guard let self, self.isConfigured, self.session.isRunning else {
-                DispatchQueue.main.async {
-                    self?.isCapturing = false
-                    self?.photoCompletion = nil
-                    completion(nil)
-                }
+            guard let self else { return }
+            guard self.isConfigured, self.session.isRunning else {
+                self.finishCapture(nil)
                 return
             }
-
-            let settings = AVCapturePhotoSettings()
-            if let device = self.device, device.hasFlash {
+            let useFlash = self.flashOn
+            let useRaw = self.rawEnabled && self.photoOutput.isAppleProRAWSupported
+            let settings: AVCapturePhotoSettings
+            if useRaw, let rawType = self.photoOutput.availableRawPhotoPixelFormatTypes.first {
+                settings = AVCapturePhotoSettings(
+                    rawPixelFormatType: rawType.uint32Value,
+                    processedFormat: [AVVideoCodecKey: AVVideoCodecType.jpeg]
+                )
+            } else if self.photoOutput.availablePhotoCodecTypes.contains(.jpeg) {
+                let format: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.jpeg]
+                settings = AVCapturePhotoSettings(format: format)
+            } else {
+                settings = AVCapturePhotoSettings()
+            }
+            if self.device?.hasFlash == true {
                 settings.flashMode = useFlash ? .on : .off
             }
             settings.photoQualityPrioritization = .quality
@@ -177,34 +327,68 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Coach frame snapshot
+    private func finishCapture(_ fullImage: UIImage?, date: Date = Date()) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isCapturing = false
+            let completion = self.photoCompletion
+            self.photoCompletion = nil
+            guard let fullImage else {
+                completion?(nil)
+                return
+            }
+            let pending = self.pendingShot
+            let normalizedFull = fullImage.normalizedUp()
+            let framed = normalizedFull.cropFramed(rect: pending.framingRect, viewAspect: pending.viewAspect) ?? normalizedFull
+            let aspectFull: UIImage
+            if pending.aspect == .portrait34 {
+                aspectFull = normalizedFull
+            } else {
+                aspectFull = normalizedFull.croppedToAspect(pending.aspect.ratio)
+            }
+            let shot = CapturedShot(
+                fullImage: aspectFull,
+                framedImage: framed,
+                framingRect: pending.framingRect,
+                viewAspect: pending.viewAspect,
+                aspect: pending.aspect,
+                captureDate: date
+            )
+            completion?(shot)
+        }
+    }
+
+    private static let exifDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        return formatter
+    }()
+
+    // MARK: - Coach snapshot
 
     /// Returns a compressed portrait JPEG of the latest preview frame, sized for the API.
-    func snapshotJPEG(maxDimension: CGFloat = 720, quality: CGFloat = 0.45) async -> Data? {
+    func snapshotJPEG(maxDimension: CGFloat = 900, quality: CGFloat = 0.6) async -> Data? {
         let frame: CIImage? = await withCheckedContinuation { continuation in
             videoQueue.async { [weak self] in
                 continuation.resume(returning: self?.latestFrame)
             }
         }
         guard let frame else { return nil }
-
-        // Rear camera buffers are landscape; rotate to portrait for the displayed frame.
         let oriented = frame.oriented(.right)
         let extent = oriented.extent
         let longest = max(extent.width, extent.height)
         guard longest > 0 else { return nil }
-
         let scale = min(1, maxDimension / longest)
         let scaled = oriented.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let shifted = scaled.transformed(by: CGAffineTransform(
             translationX: -scaled.extent.origin.x,
             y: -scaled.extent.origin.y
         ))
-
         guard let cgImage = ciContext.createCGImage(shifted, from: shifted.extent) else {
             return nil
         }
-        return UIImage(cgImage: cgImage).jpegData(compressionQuality: quality)
+        return UIImage(cgImage: cgImage, scale: 1, orientation: .up).jpegData(compressionQuality: quality)
     }
 }
 
@@ -216,18 +400,18 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
         didFinishProcessingPhoto photo: AVCapturePhoto,
         error: Error?
     ) {
-        let image: UIImage? = {
-            guard error == nil, let data = photo.fileDataRepresentation() else { return nil }
-            return UIImage(data: data)
-        }()
-
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.isCapturing = false
-            let completion = self.photoCompletion
-            self.photoCompletion = nil
-            completion?(image)
+        guard error == nil else {
+            finishCapture(nil)
+            return
         }
+        var capturedDate = Date()
+        if let metadata = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any],
+           let original = metadata[kCGImagePropertyExifDateTimeOriginal as String] as? String,
+           let parsed = Self.exifDateFormatter.date(from: original) {
+            capturedDate = parsed
+        }
+        let image = photo.fileDataRepresentation().flatMap { UIImage(data: $0) }
+        finishCapture(image, date: capturedDate)
     }
 }
 
@@ -240,6 +424,28 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
         from connection: AVCaptureConnection
     ) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        latestFrame = CIImage(cvPixelBuffer: pixelBuffer)
+        let frame = CIImage(cvPixelBuffer: pixelBuffer)
+        latestFrame = frame
+
+        let now = CACurrentMediaTime()
+        guard now - lastPublishTime > 0.1 else { return }
+        lastPublishTime = now
+
+        let oriented = frame.oriented(.right)
+        let longest = max(oriented.extent.width, oriented.extent.height)
+        guard longest > 0 else { return }
+        let scale = min(1, 520.0 / longest)
+        let scaled = oriented.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let shifted = scaled.transformed(by: CGAffineTransform(
+            translationX: -scaled.extent.origin.x,
+            y: -scaled.extent.origin.y
+        ))
+        guard let cgImage = ciContext.createCGImage(shifted, from: shifted.extent) else { return }
+        let image = UIImage(cgImage: cgImage, scale: 1, orientation: .up)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.liveFrame = image
+            self.frameID += 1
+        }
     }
 }
