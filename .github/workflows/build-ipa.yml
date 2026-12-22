@@ -1,0 +1,65 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build FramedGemini.ipa (unsigned)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen if needed
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned archive
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project FramedGemini.xcodeproj \
+            -scheme FramedGemini \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/FramedGemini.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            | tee "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Package Payload into FramedGemini.ipa
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/FramedGemini.xcarchive/Products/Applications/FramedGemini.app"
+          if [ ! -d "$APP" ]; then
+            echo "FramedGemini.app was not found in the archive."
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          rm -f "$GITHUB_WORKSPACE/FramedGemini.ipa"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/FramedGemini.ipa" Payload)
+          ls -lh "$GITHUB_WORKSPACE/FramedGemini.ipa"
+
+      - name: Upload FramedGemini.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FramedGemini-ipa
+          path: FramedGemini.ipa
+          if-no-files-found: error
+          retention-days: 30
