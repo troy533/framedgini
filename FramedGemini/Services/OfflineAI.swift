@@ -1,7 +1,7 @@
 import UIKit
 
 /// On-device fallback for every AI feature. Uses Vision saliency/faces and pixel metrics.
-/// Real, deterministic output: nothing is a stub, and no feature ever hard-locks.
+en/// Real, deterministic output: nothing is a stub, and no feature ever hard-locks.
 enum OfflineAI {
     // MARK: - Scene analysis
 
@@ -494,7 +494,7 @@ enum OfflineAI {
     static func reframe(image: UIImage) -> ReframeResult {
         let signals = LocalVision.signals(for: image)
         let imageAspect = Double(image.size.width / max(1, image.size.height))
-        let primary = signals.flatMap { LocalVision.primarySubjectRect(from: $0, imageAspect: CGFloat(imageAspect)) }
+        let primary = LocalVision.primarySubjectRect(from: signals, imageAspect: CGFloat(imageAspect))
         let subject = primary.map { NormalizedRect($0) } ?? NormalizedRect(x: 0.24, y: 0.22, width: 0.52, height: 0.52)
 
         let portraits = cropRect(around: subject, targetAspect: 0.75, imageAspect: imageAspect, placementX: 0.5, placementY: 0.42, minHeight: 0.48)
