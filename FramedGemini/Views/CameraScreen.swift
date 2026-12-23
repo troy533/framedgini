@@ -40,7 +40,10 @@ struct CameraScreen: View {
 
     private struct MiniKey: Hashable {
         let frameID: Int
-        let rect: CGRect
+        let x: CGFloat
+        let y: CGFloat
+        let width: CGFloat
+        let height: CGFloat
         let aspect: CGFloat
         let look: FilmLook
     }
@@ -87,7 +90,7 @@ struct CameraScreen: View {
         .onChange(of: pickerItem) { _, item in
             loadPickedPhoto(item)
         }
-        .task(id: MiniKey(frameID: camera.frameID, rect: framingRect, aspect: viewAspect, look: previewLook)) {
+        .task(id: MiniKey(frameID: camera.frameID, x: framingRect.minX, y: framingRect.minY, width: framingRect.width, height: framingRect.height, aspect: viewAspect, look: previewLook)) {
             renderMiniPreview()
         }
         .task(id: framingMode) {
