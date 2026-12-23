@@ -251,10 +251,10 @@ final class FilmRenderer {
         if effects.halation > 0.001 {
             let extract = CIFilter.colorMatrix()
             extract.inputImage = current
-            extract.redVector = CIVector(x: 2.4, y: 0, z: 0, w: 0)
-            extract.greenVector = CIVector(x: 0, y: 2.4, z: 0, w: 0)
-            extract.blueVector = CIVector(x: 0, y: 0, z: 2.4, w: 0)
-            extract.alphaVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+            extract.rVector = CIVector(x: 2.4, y: 0, z: 0, w: 0)
+            extract.gVector = CIVector(x: 0, y: 2.4, z: 0, w: 0)
+            extract.bVector = CIVector(x: 0, y: 0, z: 2.4, w: 0)
+            extract.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
             extract.biasVector = CIVector(x: -1.05, y: -1.05, z: -1.05, w: 0)
 
             if let extracted = extract.outputImage?.cropped(to: extent) {
@@ -267,10 +267,10 @@ final class FilmRenderer {
 
                 let tint = CIFilter.colorMatrix()
                 tint.inputImage = highlights
-                tint.redVector = CIVector(x: 1.0, y: 0, z: 0, w: 0)
-                tint.greenVector = CIVector(x: 0, y: 0.55, z: 0, w: 0)
-                tint.blueVector = CIVector(x: 0, y: 0, z: 0.30, w: 0)
-                tint.alphaVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+                tint.rVector = CIVector(x: 1.0, y: 0, z: 0, w: 0)
+                tint.gVector = CIVector(x: 0, y: 0.55, z: 0, w: 0)
+                tint.bVector = CIVector(x: 0, y: 0, z: 0.30, w: 0)
+                tint.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
                 tint.biasVector = CIVector(x: 0, y: 0, z: 0, w: 0)
                 if let tinted = tint.outputImage?.cropped(to: extent) { highlights = tinted }
 
