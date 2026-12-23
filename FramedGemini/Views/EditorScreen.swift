@@ -7,7 +7,7 @@ struct EditorScreen: View {
     @EnvironmentObject private var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
 
-    let shot: CapturedShot
+    @State private var shot: CapturedShot
 
     @State private var baseMode: BaseMode = .framed
     @State private var edit: EditSettings
@@ -18,6 +18,7 @@ struct EditorScreen: View {
     @State private var toast: String?
     @State private var toastTask: Task<Void, Never>?
     @State private var activeSheet: ActiveSheet?
+    @State private var pendingLog: FilmLogEntry?
 
     enum BaseMode: String, CaseIterable, Identifiable, Hashable {
         case framed = "Framed"
@@ -38,12 +39,14 @@ struct EditorScreen: View {
     private enum ActiveSheet: Identifiable {
         case settings
         case coach
+        case ai
         case share(SharePayload)
 
         var id: String {
             switch self {
             case .settings: return "settings"
             case .coach: return "coach"
+            case .ai: return "ai"
             case .share(let payload): return "share-\(payload.id.uuidString)"
             }
         }
@@ -53,15 +56,17 @@ struct EditorScreen: View {
         let mode: BaseMode
         let settings: EditSettings
         let width: Int
+        let shotID: UUID
     }
 
     private struct ThumbKey: Hashable {
         let mode: BaseMode
         let width: Int
+        let shotID: UUID
     }
 
     init(shot: CapturedShot) {
-        self.shot = shot
+        _shot = State(initialValue: shot)
         var initial = EditSettings()
         initial.date = shot.captureDate
         _edit = State(initialValue: initial)
@@ -96,10 +101,10 @@ struct EditorScreen: View {
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.84), value: toast)
         .preferredColorScheme(.dark)
-        .task(id: RenderKey(mode: baseMode, settings: edit, width: Int(baseImage.size.width))) {
+        .task(id: RenderKey(mode: baseMode, settings: edit, width: Int(baseImage.size.width), shotID: shot.id)) {
             await renderPreview()
         }
-        .task(id: ThumbKey(mode: baseMode, width: Int(baseImage.size.width))) {
+        .task(id: ThumbKey(mode: baseMode, width: Int(baseImage.size.width), shotID: shot.id)) {
             await renderThumbnails()
         }
         .sheet(item: $activeSheet) { sheet in
@@ -124,6 +129,33 @@ struct EditorScreen: View {
                 onApply: { advice in
                     edit = advice.applying(to: edit)
                     showToast("Coach suggestions applied")
+                }
+            )
+            .environmentObject(settings)
+        case .ai:
+            AIStudioSheet(
+                image: baseImage,
+                edit: edit,
+                onApplyRecipe: { recipe in
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        edit = recipe.apply(to: edit)
+                    }
+                    showToast("AI recipe applied · \(recipe.filmLook.name)")
+                },
+                onApplyCrop: { rect in
+                    applyCrop(rect)
+                },
+                onApplyFix: { fix in
+                    applyFix(fix)
+                },
+                onReplaceImage: { newImage in
+                    replaceImage(newImage)
+                },
+                onUseCrop: { source, rect in
+                    useCrop(source: source, rect: rect)
+                },
+                onLogReady: { entry in
+                    pendingLog = entry
                 }
             )
             .environmentObject(settings)
@@ -153,6 +185,18 @@ struct EditorScreen: View {
             baseModeToggle
 
             Spacer(minLength: 4)
+
+            Button {
+                activeSheet = .ai
+            } label: {
+                Image(systemName: "wand.and.stars")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Theme.yellow)
+                    .frame(width: 40, height: 40)
+                    .glass(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open AI Studio")
 
             Button {
                 activeSheet = .coach
@@ -382,16 +426,32 @@ struct EditorScreen: View {
         isSaving = true
         let source = baseImage
         let settingsCopy = edit
+        let logCandidate = pendingLog
+        let lookName = edit.look.name
+        let frameName = edit.frameStyle.name
+        let aspectName = shot.aspect.rawValue
         Task {
             let rendered = await Task.detached(priority: .userInitiated) {
                 FilmRenderer.shared.render(image: source, settings: settingsCopy)
             }.value
+            let entry: FilmLogEntry? = {
+                guard let logCandidate else { return nil }
+                var updated = logCandidate
+                updated.look = lookName
+                updated.frame = frameName
+                updated.aspect = aspectName
+                return updated
+            }()
             do {
-                try await PhotoSaver.save(rendered)
+                try await PhotoSaver.save(image: rendered, log: entry)
+                if let entry, !FilmLogStore.shared.entries.contains(where: { $0.id == entry.id }) {
+                    FilmLogStore.shared.add(entry)
+                }
                 await MainActor.run {
+                    pendingLog = nil
                     isSaving = false
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    showToast("Saved to Photos")
+                    showToast(entry == nil ? "Saved to Photos" : "Saved to Photos with film log")
                 }
             } catch {
                 await MainActor.run {
@@ -445,6 +505,110 @@ struct EditorScreen: View {
                 isSaving = false
                 activeSheet = .share(SharePayload(items: [rendered]))
             }
+        }
+    }
+
+    // MARK: - AI actions
+
+    private func applyCrop(_ rect: CGRect) {
+        let normalized = rect.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !normalized.isNull, normalized.width > 0.04, normalized.height > 0.04 else {
+            showToast("That crop is too small")
+            return
+        }
+        let source = baseImage
+        guard let cropped = source.croppedToNormalizedRect(normalized) else {
+            showToast("Could not crop this photo")
+            return
+        }
+        shot = CapturedShot(
+            fullImage: source,
+            framedImage: cropped,
+            framingRect: normalized,
+            viewAspect: source.size.width / max(1, source.size.height),
+            aspect: shot.aspect,
+            captureDate: shot.captureDate
+        )
+        baseMode = .framed
+        pendingLog = nil
+        showToast("Smart crop applied")
+    }
+
+    private func replaceImage(_ newImage: UIImage) {
+        let fixed = newImage.normalizedUp()
+        let date = Date()
+        shot = CapturedShot(
+            fullImage: fixed,
+            framedImage: fixed,
+            framingRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+            viewAspect: fixed.size.width / max(1, fixed.size.height),
+            aspect: .portrait34,
+            captureDate: date
+        )
+        var next = EditSettings()
+        next.look = edit.look
+        next.date = date
+        edit = next
+        baseMode = .framed
+        pendingLog = nil
+        lookThumbnails = [:]
+        previewImage = nil
+        showToast("Photo loaded")
+    }
+
+    private func useCrop(source: UIImage, rect: CGRect) {
+        let fixed = source.normalizedUp()
+        let normalized = rect.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard let cropped = fixed.croppedToNormalizedRect(normalized) else {
+            showToast("Could not apply that crop")
+            return
+        }
+        let date = Date()
+        shot = CapturedShot(
+            fullImage: fixed,
+            framedImage: cropped,
+            framingRect: normalized,
+            viewAspect: fixed.size.width / max(1, fixed.size.height),
+            aspect: shot.aspect,
+            captureDate: date
+        )
+        var next = edit
+        next.date = date
+        edit = next
+        baseMode = .framed
+        pendingLog = nil
+        showToast("Reframe applied")
+    }
+
+    private func applyFix(_ fix: CritiqueFix) {
+        var appliedSomething = false
+        if fix.hasRecipe {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                edit = fix.recipe.apply(to: edit)
+            }
+            appliedSomething = true
+        }
+        if fix.hasCrop && !fix.crop.isFullFrame {
+            let normalized = fix.crop.cgRect
+            let source = baseImage
+            if let cropped = source.croppedToNormalizedRect(normalized) {
+                shot = CapturedShot(
+                    fullImage: source,
+                    framedImage: cropped,
+                    framingRect: normalized,
+                    viewAspect: source.size.width / max(1, source.size.height),
+                    aspect: shot.aspect,
+                    captureDate: shot.captureDate
+                )
+                baseMode = .framed
+                appliedSomething = true
+            }
+        }
+        if appliedSomething {
+            pendingLog = nil
+            showToast("Fix applied: \(fix.title)")
+        } else {
+            showToast("This fix has no change to apply")
         }
     }
 
