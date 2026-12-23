@@ -310,7 +310,7 @@ final class CameraController: NSObject, ObservableObject {
             let settings: AVCapturePhotoSettings
             if useRaw, let rawType = self.photoOutput.availableRawPhotoPixelFormatTypes.first {
                 settings = AVCapturePhotoSettings(
-                    rawPixelFormatType: rawType.uint32Value,
+                    rawPixelFormatType: rawType,
                     processedFormat: [AVVideoCodecKey: AVVideoCodecType.jpeg]
                 )
             } else if self.photoOutput.availablePhotoCodecTypes.contains(.jpeg) {
