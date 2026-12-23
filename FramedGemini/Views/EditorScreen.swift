@@ -338,6 +338,11 @@ struct EditorScreen: View {
         HStack(spacing: 10) {
             Menu {
                 Button {
+                    saveOriginal()
+                } label: {
+                    Label("Save Original (Plain Photo)", systemImage: "photo")
+                }
+                Button {
                     saveSelected()
                 } label: {
                     Label("Save selected to Photos", systemImage: "arrow.down.to.line")
@@ -420,6 +425,27 @@ struct EditorScreen: View {
     }
 
     // MARK: - Export
+
+    private func saveOriginal() {
+        guard !isSaving else { return }
+        isSaving = true
+        let source = baseImage
+        Task {
+            do {
+                try await PhotoSaver.save(image: source)
+                await MainActor.run {
+                    isSaving = false
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    showToast("Saved original photo")
+                }
+            } catch {
+                await MainActor.run {
+                    isSaving = false
+                    showToast("Could not save. Check Photo Library access.")
+                }
+            }
+        }
+    }
 
     private func saveSelected() {
         guard !isSaving else { return }
