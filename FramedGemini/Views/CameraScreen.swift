@@ -1,138 +1,70 @@
 import SwiftUI
+import PhotosUI
 import UIKit
 
-/// Main screen: full-bleed rear camera, glass HUD, live composition coach, capture and settings.
+/// Main camera screen: full-bleed AVFoundation viewfinder, top HUD, draggable framing box,
+/// live "What Framed sees" card, framing hints, zoom pills, Gallery picker, shutter, and Shot Coach.
 struct CameraScreen: View {
     @EnvironmentObject private var settings: SettingsStore
     @StateObject private var camera = CameraController()
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var showSettings = false
-    @State private var feedback: CoachFeedback?
-    @State private var errorNote: String?
-    @State private var isAnalyzing = false
-    @State private var shutterFlash = false
+    @State private var framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
+    @State private var aspect: CameraAspectRatio = .portrait34
+    @State private var framingMode: FramingMode = .manual
+    @State private var lockAspect = false
+    @State private var squareLock = false
+    @State private var previewLook: FilmLook = .honey
+    @State private var viewAspect: CGFloat = 9.0 / 19.5
+    @State private var miniPreview: UIImage?
+    @State private var lastThumbnail: UIImage?
+    @State private var pickerItem: PhotosPickerItem?
     @State private var toast: String?
     @State private var toastTask: Task<Void, Never>?
+    @State private var activeSheet: CameraSheet?
+    @State private var shot: CapturedShot?
+    @State private var shutterFlash = false
+    @State private var cameraClosed = false
 
-    // Demo Preview Mode: simulated guidance (never presented as live AI).
-    private static let demoSequence: [CoachFeedback] = [
-        CoachFeedback(arrow: .left, tip: "קצת שמאלה", score: 6.8),
-        CoachFeedback(arrow: .zoomIn, tip: "התקרב קצת", score: 7.9),
-        CoachFeedback(arrow: .perfect, tip: "מסגור מצוין", score: 9.2),
-        CoachFeedback(arrow: .right, tip: "קצת ימינה", score: 7.4),
-        CoachFeedback(arrow: .perfect, tip: "מראה נהדר", score: 9.2)
-    ]
+    private enum CameraSheet: Identifiable {
+        case settings
+        case coach
 
-    private struct CoachRunKey: Hashable {
-        let enabled: Bool
-        let demo: Bool
-        let hasKey: Bool
+        var id: String {
+            switch self {
+            case .settings: return "settings"
+            case .coach: return "coach"
+            }
+        }
     }
 
-    private var coachRunKey: CoachRunKey {
-        CoachRunKey(
-            enabled: settings.coachEnabled,
-            demo: settings.demoMode,
-            hasKey: settings.hasKey
-        )
+    private struct MiniKey: Hashable {
+        let frameID: Int
+        let rect: CGRect
+        let aspect: CGFloat
+        let look: FilmLook
     }
 
-    private var coachActive: Bool {
-        settings.coachEnabled && (settings.demoMode || settings.hasKey)
-    }
+    private let safeBounds = CGRect(x: 0.045, y: 0.17, width: 0.91, height: 0.47)
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            // 1. Full-bleed camera preview
-            if camera.isAuthorized {
-                CameraPreview(session: camera.session)
-                    .ignoresSafeArea()
-            } else {
-                LinearGradient(
-                    colors: [Color(red: 0.09, green: 0.10, blue: 0.13), .black],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
-            }
-
-            // Soft scrims keep glass HUD readable over bright sunsets
-            VStack(spacing: 0) {
-                LinearGradient(colors: [Color.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 120)
-                    .ignoresSafeArea(edges: .top)
-                Spacer()
-                LinearGradient(colors: [.clear, Color.black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 230)
-                    .ignoresSafeArea(edges: .bottom)
-            }
-            .allowsHitTesting(false)
-
-            // 2. Center guidance: reticle + animated arrow
-            if camera.isAuthorized && !camera.permissionDenied {
-                ZStack {
-                    if settings.showReticle {
-                        ReticleView()
-                            .transition(.opacity)
-                    }
-                    if coachActive, let current = feedback {
-                        CoachArrowView(arrow: current.arrow, ready: current.isReady)
-                            .id(current.arrow)
-                            .transition(
-                                .asymmetric(
-                                    insertion: .scale(scale: 0.6).combined(with: .opacity),
-                                    removal: .scale(scale: 0.85).combined(with: .opacity)
-                                )
-                            )
-                    }
+        GeometryReader { geo in
+            let size = geo.size
+            cameraContent(size: size)
+                .onAppear {
+                    viewAspect = size.width / max(1, size.height)
                 }
-                .offset(y: -26)
-                .animation(.spring(response: 0.30, dampingFraction: 0.8), value: settings.showReticle)
-                .allowsHitTesting(false)
-            }
-
-            // 3. HUD controls
-            VStack(spacing: 0) {
-                topBar
-                Spacer()
-                bottomHUD
-            }
-            .padding(.horizontal, 18)
-
-            // 4. Permission denied card
-            if camera.permissionDenied {
-                permissionCard
-            }
+                .onChange(of: size) { _, newSize in
+                    viewAspect = newSize.width / max(1, newSize.height)
+                }
         }
-        // Shutter flash
-        .overlay {
-            Color.white
-                .opacity(shutterFlash ? 0.85 : 0)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+        .ignoresSafeArea()
+        .sheet(item: $activeSheet) { sheet in
+            sheetContent(sheet)
         }
-        // Toast
-        .overlay(alignment: .top) {
-            if let toast {
-                Text(toast)
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .glassCapsule()
-                    .padding(.top, 62)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: toast)
-        .sheet(isPresented: $showSettings) {
-            SettingsSheet()
+        .fullScreenCover(item: $shot) { captured in
+            EditorScreen(shot: captured)
                 .environmentObject(settings)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
         }
         .onAppear {
             camera.prepareForCamera()
@@ -143,7 +75,7 @@ struct CameraScreen: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
-                if camera.isAuthorized {
+                if camera.isAuthorized && !cameraClosed {
                     camera.prepareForCamera()
                 }
             case .background:
@@ -152,136 +84,521 @@ struct CameraScreen: View {
                 break
             }
         }
-        .task(id: coachRunKey) {
-            guard coachActive else {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                    feedback = nil
-                    errorNote = nil
-                }
-                isAnalyzing = false
-                return
-            }
-            await runCoachLoop()
+        .onChange(of: pickerItem) { _, item in
+            loadPickedPhoto(item)
+        }
+        .task(id: MiniKey(frameID: camera.frameID, rect: framingRect, aspect: viewAspect, look: previewLook)) {
+            renderMiniPreview()
+        }
+        .task(id: framingMode) {
+            await runAutoFraming()
         }
     }
 
-    // MARK: - Top bar
-
-    private var topBar: some View {
-        HStack(alignment: .center) {
-            if settings.coachEnabled && coachActive {
-                ScoreBadge(score: feedback?.score)
-                    .transition(.scale(scale: 0.8).combined(with: .opacity))
-            }
-            Spacer()
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .glass(Circle())
-                    .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open settings")
+    @ViewBuilder
+    private func sheetContent(_ sheet: CameraSheet) -> some View {
+        switch sheet {
+        case .settings:
+            SettingsSheet()
+                .environmentObject(settings)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        case .coach:
+            CoachPanel(
+                image: camera.liveFrame,
+                framingRect: framingRect,
+                viewAspect: viewAspect,
+                horizonLevel: camera.horizonLevel,
+                onApply: { advice in
+                    previewLook = advice.look
+                    showToast("\(advice.look.name) applied to live preview")
+                }
+            )
+            .environmentObject(settings)
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
         }
-        .padding(.top, 4)
-        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: coachActive)
+    }
+
+    // MARK: - Main content
+
+    @ViewBuilder
+    private func cameraContent(size: CGSize) -> some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if camera.isAuthorized {
+                CameraPreview(session: camera.session)
+                    .ignoresSafeArea()
+            } else {
+                LinearGradient(
+                    colors: [Color(red: 0.12, green: 0.10, blue: 0.08), .black],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+            }
+
+            if settings.showGrid && camera.isAuthorized {
+                GridLines()
+                    .stroke(Color.white.opacity(0.26), lineWidth: 0.8)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+
+            // Soft scrims so the glass HUD stays readable over bright scenes.
+            VStack(spacing: 0) {
+                LinearGradient(colors: [Color.black.opacity(0.58), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 160)
+                Spacer()
+                LinearGradient(colors: [.clear, Color.black.opacity(0.74)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 300)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
+            if camera.isAuthorized && !camera.permissionDenied {
+                FramingOverlay(
+                    rect: $framingRect,
+                    viewSize: size,
+                    bounds: safeBounds,
+                    lockAspect: lockAspect,
+                    squareLock: squareLock,
+                    snapToCenter: settings.snapToCenter,
+                    showReticle: settings.showReticle,
+                    isInteractive: framingMode == .manual,
+                    accent: Theme.yellow
+                )
+                .ignoresSafeArea()
+
+                miniPreviewCard
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 236)
+            }
+
+            VStack(spacing: 0) {
+                topHUD
+                Spacer()
+                bottomHUD
+            }
+            .padding(.horizontal, 16)
+
+            if camera.permissionDenied {
+                permissionCard
+            }
+
+            if camera.timerCountdown > 0 {
+                Text("\(camera.timerCountdown)")
+                    .font(.system(size: 96, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black.opacity(0.28))
+                    .transition(.scale.combined(with: .opacity))
+            }
+
+            if cameraClosed {
+                closedCover
+            }
+        }
+        .overlay {
+            Color.white
+                .opacity(shutterFlash ? 0.85 : 0)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+        .overlay(alignment: .top) {
+            if let toast {
+                Text(toast)
+                    .font(Theme.rounded(13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .glassCapsule()
+                    .padding(.top, 86)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.84), value: toast)
+    }
+
+    // MARK: - Top HUD
+
+    private var topHUD: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                roundButton(symbol: "xmark", label: "Close camera", action: closeCamera)
+                Spacer(minLength: 4)
+                aspectSelector
+                Spacer(minLength: 4)
+                roundButton(symbol: "gearshape.fill", label: "Settings") {
+                    activeSheet = .settings
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    toggleRAW()
+                } label: {
+                    Text(camera.rawEnabled ? "RAW ON" : "RAW")
+                        .font(Theme.rounded(11, weight: .heavy))
+                        .foregroundStyle(camera.rawEnabled ? Color.black : Color.white.opacity(0.9))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background {
+                            Capsule().fill(camera.rawEnabled ? Theme.yellow : Color.white.opacity(0.16))
+                        }
+                        .overlay {
+                            Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(camera.rawEnabled ? "RAW on" : "RAW off")
+
+                iconChip(
+                    symbol: camera.flashOn ? "bolt.fill" : "bolt.slash.fill",
+                    active: camera.flashOn,
+                    label: "Flash",
+                    action: { camera.toggleFlash() }
+                )
+                iconChip(
+                    symbol: "timer",
+                    active: camera.timerOn,
+                    label: "Timer",
+                    action: { camera.toggleTimer() }
+                )
+                iconChip(
+                    symbol: "grid",
+                    active: settings.showGrid,
+                    label: "Grid",
+                    action: { settings.showGrid.toggle() }
+                )
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color.white.opacity(0.7))
+                        .frame(width: 5, height: 5)
+                    Text("\(camera.shutterText) · \(camera.isoText)")
+                        .font(Theme.rounded(11, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .glassCapsule()
+            }
+        }
+        .padding(.top, 6)
+    }
+
+    private func roundButton(symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 40)
+                .glass(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func iconChip(symbol: String, active: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(active ? Color.black : Color.white)
+                .frame(width: 36, height: 36)
+                .background {
+                    Circle().fill(active ? Theme.yellow : Color.white.opacity(0.16))
+                }
+                .overlay {
+                    Circle().stroke(Color.white.opacity(0.16), lineWidth: 1)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var aspectSelector: some View {
+        HStack(spacing: 2) {
+            ForEach(CameraAspectRatio.allCases) { option in
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        aspect = option
+                    }
+                    showToast("Photo aspect: \(option.rawValue)")
+                } label: {
+                    Text(option.rawValue)
+                        .font(Theme.rounded(11, weight: .heavy))
+                        .foregroundStyle(aspect == option ? Color.black : Color.white.opacity(0.85))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 7)
+                        .background {
+                            if aspect == option {
+                                Capsule().fill(Theme.yellow)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Aspect ratio \(option.rawValue)")
+                .accessibilityAddTraits(aspect == option ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .glassCapsule()
+    }
+
+    // MARK: - Mini preview card
+
+    private var miniPreviewCard: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                if let mini = miniPreview {
+                    Image(uiImage: mini)
+                        .resizable()
+                        .scaledToFill()
+                } else if let live = camera.liveFrame {
+                    Image(uiImage: live)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    LinearGradient(
+                        colors: [Theme.amber.opacity(0.5), Theme.studio],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            }
+            .frame(width: 88, height: 88)
+            .clipped()
+
+            VStack(spacing: 1) {
+                Text("WHAT FRAMED SEES")
+                    .font(Theme.sans(7, weight: .heavy))
+                    .tracking(0.7)
+                    .foregroundStyle(Theme.creamInk.opacity(0.72))
+                Text(previewLook.name)
+                    .font(Theme.rounded(10, weight: .bold))
+                    .foregroundStyle(Theme.creamInk)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(width: 88)
+            .padding(.vertical, 6)
+        }
+        .padding(6)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.cream))
+        .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
+        .rotationEffect(.degrees(1.8))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     // MARK: - Bottom HUD
 
     private var bottomHUD: some View {
-        VStack(spacing: 14) {
-            // Compact coaching pill (Hebrew, RTL)
-            if coachActive, let current = feedback, !current.tip.isEmpty {
-                TipPill(tip: current.tip, ready: current.isReady, isLoading: isAnalyzing)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if coachActive, let errorNote {
-                StatusPill(text: errorNote)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            // Chips row: flash + coach on the left, smooth zoom chips on the right
-            HStack(spacing: 10) {
-                GlassChipButton(active: camera.flashOn, accent: CoachTheme.amber, action: camera.toggleFlash) {
-                    HStack(spacing: 6) {
-                        Image(systemName: camera.flashOn ? "bolt.fill" : "bolt.slash.fill")
-                            .font(.system(size: 13, weight: .bold))
-                        Text("Flash")
-                            .font(.system(size: 13, weight: .bold, design: .rounded))
-                    }
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                modeToggle
+                Spacer(minLength: 6)
+                chip(title: "Lock", active: lockAspect && !squareLock) {
+                    lockAspect.toggle()
+                    if lockAspect { squareLock = false }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
-                .accessibilityLabel(camera.flashOn ? "Flash on" : "Flash off")
-
-                GlassChipButton(active: coachActive, accent: CoachTheme.emerald, action: toggleCoach) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 13, weight: .bold))
-                        Text("Coach")
-                            .font(.system(size: 13, weight: .bold, design: .rounded))
-                    }
+                chip(title: "1:1", active: squareLock) {
+                    squareLock.toggle()
+                    if squareLock { lockAspect = false }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
-                .accessibilityLabel("Live coach")
-
-                Spacer(minLength: 0)
-
-                zoomControl
             }
-            .animation(.spring(response: 0.28, dampingFraction: 0.8), value: camera.flashOn)
-            .animation(.spring(response: 0.28, dampingFraction: 0.8), value: coachActive)
+            .padding(.horizontal, 2)
 
-            shutterButton
+            hintPill
+
+            zoomSelector
+
+            HStack(alignment: .center, spacing: 0) {
+                galleryButton
+                Spacer()
+                shutterButton
+                Spacer()
+                coachButton
+            }
+            .padding(.horizontal, 12)
         }
         .padding(.bottom, 8)
-        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: feedback)
-        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: errorNote)
     }
 
-    private var zoomControl: some View {
-        HStack(spacing: 4) {
-            zoomChip(1, label: "1x")
-            zoomChip(2, label: "2x")
+    private var modeToggle: some View {
+        HStack(spacing: 2) {
+            ForEach(FramingMode.allCases) { option in
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        framingMode = option
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if option == .auto {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        Text(option.rawValue)
+                            .font(Theme.rounded(11, weight: .heavy))
+                    }
+                    .foregroundStyle(framingMode == option ? Color.black : Color.white.opacity(0.85))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background {
+                        if framingMode == option {
+                            Capsule().fill(Theme.yellow)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.rawValue)
+                .accessibilityAddTraits(framingMode == option ? .isSelected : [])
+            }
         }
-        .padding(4)
+        .padding(3)
         .glassCapsule()
     }
 
-    private func zoomChip(_ level: CGFloat, label: String) -> some View {
-        let isActive = abs(camera.zoomLevel - level) < 0.01
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            camera.setZoom(level)
-        } label: {
-            Text(label)
-                .font(.system(size: 13, weight: .heavy, design: .rounded))
-                .foregroundStyle(isActive ? Color.black : Color.white)
-                .frame(width: 40, height: 32)
+    private func chip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(Theme.rounded(11, weight: .heavy))
+                .foregroundStyle(active ? Color.black : Color.white.opacity(0.88))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
                 .background {
-                    if isActive {
-                        Capsule().fill(Color.white.opacity(0.95))
-                    }
+                    Capsule().fill(active ? Theme.yellow : Color.white.opacity(0.16))
+                }
+                .overlay {
+                    Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1)
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Zoom \(label)")
-        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var hint: (text: String, symbol: String) {
+        if !camera.horizonLevel {
+            return ("Level horizon", "arrow.left.and.right")
+        }
+        let dx = framingRect.midX - 0.5
+        let dy = framingRect.midY - 0.42
+        if abs(dx) > abs(dy), abs(dx) > 0.04 {
+            return dx < 0 ? ("Step slightly left", "arrow.left") : ("Step slightly right", "arrow.right")
+        }
+        if abs(dy) > 0.04 {
+            return dy < 0 ? ("Move your phone up", "arrow.up") : ("Move your phone down", "arrow.down")
+        }
+        return ("Framing looks balanced", "checkmark")
+    }
+
+    private var hintPill: some View {
+        HStack(spacing: 6) {
+            Image(systemName: hint.symbol)
+                .font(.system(size: 11, weight: .black))
+            Text(hint.text)
+                .font(Theme.rounded(13, weight: .bold))
+        }
+        .foregroundStyle(hint.text == "Framing looks balanced" ? Theme.emerald : Theme.yellow)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .glassCapsule()
+        .animation(.spring(response: 0.3, dampingFraction: 0.82), value: hint.text)
+        .accessibilityLabel(hint.text)
+    }
+
+    private var zoomSelector: some View {
+        HStack(spacing: 2) {
+            ForEach([0.5, 1.0, 2.0, 5.0], id: \.self) { level in
+                let isActive = abs(camera.zoomLevel - level) < 0.05
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    camera.setZoom(level)
+                } label: {
+                    Text(level == 0.5 ? ".5x" : "\(Int(level))x")
+                        .font(Theme.rounded(12, weight: .heavy))
+                        .foregroundStyle(isActive ? Theme.yellow : Color.white.opacity(0.9))
+                        .frame(width: 44, height: 32)
+                        .background {
+                            if isActive {
+                                Capsule().fill(Color.white.opacity(0.14))
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Zoom \(level)x")
+                .accessibilityAddTraits(isActive ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .glassCapsule()
+    }
+
+    private var galleryButton: some View {
+        PhotosPicker(selection: $pickerItem, matching: .images) {
+            ZStack {
+                if let thumb = lastThumbnail ?? miniPreview {
+                    Image(uiImage: thumb)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    LinearGradient(
+                        colors: [Theme.cream.opacity(0.35), Theme.studioElevated],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .frame(width: 46, height: 46)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.5), lineWidth: 1.5)
+            }
+            .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Pick a photo from your library")
     }
 
     private var shutterButton: some View {
-        Button(action: takePhoto) {
+        Button {
+            takePhoto()
+        } label: {
             ZStack {
                 Circle()
                     .fill(Color.white.opacity(0.16))
-                    .frame(width: 86, height: 86)
+                    .frame(width: 82, height: 82)
                     .overlay {
-                        Circle().stroke(Color.white.opacity(0.85), lineWidth: 3)
+                        Circle().stroke(Color.white.opacity(0.9), lineWidth: 3)
                     }
                 Circle()
                     .fill(Color.white)
-                    .frame(width: 68, height: 68)
+                    .frame(width: 64, height: 64)
                     .scaleEffect(camera.isCapturing ? 0.86 : 1)
             }
             .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
@@ -293,19 +610,39 @@ struct CameraScreen: View {
         .accessibilityLabel("Take photo")
     }
 
+    private var coachButton: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            activeSheet = .coach
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Theme.yellow)
+                    .frame(width: 46, height: 46)
+                    .glass(Circle())
+                Text("Coach")
+                    .font(Theme.rounded(10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Ask Gemini Shot Coach")
+    }
+
     // MARK: - Permission card
 
     private var permissionCard: some View {
         VStack(spacing: 14) {
             Image(systemName: "camera.fill")
                 .font(.system(size: 30, weight: .semibold))
-                .foregroundStyle(CoachTheme.amber)
+                .foregroundStyle(Theme.yellow)
             Text("Camera access is off")
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
+                .font(Theme.serif(20, weight: .bold))
+                .foregroundStyle(Theme.creamInk)
             Text("Enable the camera in Settings to frame your shot.")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.white.opacity(0.75))
+                .font(Theme.sans(14, weight: .medium))
+                .foregroundStyle(Theme.creamInk.opacity(0.72))
                 .multilineTextAlignment(.center)
             Button {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -313,68 +650,184 @@ struct CameraScreen: View {
                 }
             } label: {
                 Text("Open Settings")
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .font(Theme.rounded(15, weight: .bold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
-                    .background(Capsule().fill(CoachTheme.amber))
+                    .background(Capsule().fill(Theme.yellow))
             }
             .buttonStyle(.plain)
         }
-        .padding(26)
+        .padding(24)
         .frame(maxWidth: 300)
-        .glassRounded(28)
+        .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Theme.cream))
+        .shadow(color: .black.opacity(0.4), radius: 18, y: 8)
         .padding(.horizontal, 30)
+    }
+
+    // MARK: - Quick close cover
+
+    private var closedCover: some View {
+        ZStack {
+            Theme.studio.ignoresSafeArea()
+            RadialGradient(
+                colors: [Theme.amber.opacity(0.20), .clear],
+                center: .top,
+                startRadius: 10,
+                endRadius: 520
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 18) {
+                Spacer()
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Framed")
+                        .font(Theme.serif(40, weight: .bold))
+                        .foregroundStyle(Theme.creamInk)
+                    Text("What you see.\nWhat Framed sees.")
+                        .font(Theme.serif(24, weight: .semibold))
+                        .foregroundStyle(Theme.creamInk.opacity(0.8))
+                    Text("The camera is paused. Open it again to frame your next shot.")
+                        .font(Theme.sans(14, weight: .medium))
+                        .foregroundStyle(Theme.creamInk.opacity(0.65))
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
+                                cameraClosed = false
+                            }
+                            camera.prepareForCamera()
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: "camera.fill")
+                                    .font(.system(size: 13, weight: .bold))
+                                Text("Open camera")
+                                    .font(Theme.rounded(15, weight: .heavy))
+                            }
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 13)
+                            .background(Capsule().fill(Theme.yellow))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            activeSheet = .settings
+                        } label: {
+                            Text("Settings")
+                                .font(Theme.rounded(14, weight: .bold))
+                                .foregroundStyle(Theme.creamInk)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 13)
+                                .background(Capsule().stroke(Theme.creamInk.opacity(0.3), lineWidth: 1.2))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 32, style: .continuous).fill(Theme.cream))
+                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+                .padding(.horizontal, 22)
+                Spacer()
+                Text("Free forever · No subscriptions · No limits")
+                    .font(Theme.sans(12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .padding(.bottom, 20)
+            }
+        }
+        .transition(.opacity)
     }
 
     // MARK: - Actions
 
-    private func toggleCoach() {
-        let willEnable = !settings.coachEnabled
-        settings.coachEnabled = willEnable
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-
-        if !willEnable {
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                feedback = nil
-                errorNote = nil
-            }
-        } else if !settings.demoMode && !settings.hasKey {
-            showToast("Add a Gemini API key in Settings")
+    private func closeCamera() {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            cameraClosed = true
         }
+        camera.stop()
+    }
+
+    private func toggleRAW() {
+        guard camera.rawAvailable else {
+            showToast("RAW is not available on this camera")
+            return
+        }
+        camera.setRaw(!camera.rawEnabled)
     }
 
     private func takePhoto() {
         guard !camera.isCapturing else { return }
-
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         withAnimation(.easeOut(duration: 0.10)) {
             shutterFlash = true
         }
-
-        camera.capturePhoto { image in
-            withAnimation(.easeOut(duration: 0.28)) {
+        camera.capturePhoto(framingRect: framingRect, viewAspect: viewAspect, aspect: aspect) { captured in
+            withAnimation(.easeOut(duration: 0.26)) {
                 shutterFlash = false
             }
-            guard let image else {
+            guard let captured else {
                 showToast("Capture failed. Try again.")
                 return
             }
-            Task {
-                do {
-                    try await PhotoSaver.save(image)
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    showToast("Saved to Photos")
-                } catch {
-                    showToast("Could not save. Check Photo Library access.")
+            lastThumbnail = captured.fullImage
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            shot = captured
+        }
+    }
+
+    private func loadPickedPhoto(_ item: PhotosPickerItem?) {
+        guard let item else { return }
+        Task {
+            guard let data = try? await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data) else {
+                showToast("Could not open that photo.")
+                pickerItem = nil
+                return
+            }
+            let fixed = image.normalizedUp()
+            lastThumbnail = fixed
+            shot = CapturedShot(
+                fullImage: fixed,
+                framedImage: fixed,
+                framingRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+                viewAspect: fixed.size.width / max(1, fixed.size.height),
+                aspect: .portrait34,
+                captureDate: Date()
+            )
+            pickerItem = nil
+        }
+    }
+
+    private func renderMiniPreview() {
+        guard let frame = camera.liveFrame else { return }
+        guard let cropped = frame.cropFramed(rect: framingRect, viewAspect: viewAspect) else { return }
+        miniPreview = FilmRenderer.shared.thumbnail(image: cropped, look: previewLook, maxDimension: 220)
+    }
+
+    private func runAutoFraming() async {
+        guard framingMode == .auto else { return }
+        while !Task.isCancelled {
+            if camera.permissionDenied || cameraClosed { return }
+            if let frame = camera.liveFrame,
+               let suggested = VisionFraming.suggestedRect(for: frame, aspectLock: squareLock) {
+                let width = min(safeBounds.width, max(0.2, suggested.width))
+                let height = min(safeBounds.height, max(0.2, suggested.height))
+                let x = min(max(safeBounds.minX, suggested.midX - width / 2), safeBounds.maxX - width)
+                let y = min(max(safeBounds.minY, suggested.midY - height / 2), safeBounds.maxY - height)
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                    framingRect = CGRect(x: x, y: y, width: width, height: height)
                 }
             }
+            try? await Task.sleep(for: .seconds(1.1))
         }
     }
 
     private func showToast(_ message: String) {
         toastTask?.cancel()
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
             toast = message
         }
         toastTask = Task {
@@ -384,86 +837,5 @@ struct CameraScreen: View {
                 toast = nil
             }
         }
-    }
-
-    // MARK: - Live coach loop
-
-    @MainActor
-    private func runCoachLoop() async {
-        var demoIndex = 0
-
-        while !Task.isCancelled {
-            if settings.demoMode {
-                // Simulated guidance for UI testing only (clearly labeled in Settings).
-                let sample = Self.demoSequence[demoIndex % Self.demoSequence.count]
-                demoIndex += 1
-                isAnalyzing = false
-                apply(sample)
-            } else {
-                isAnalyzing = true
-                if let jpeg = await camera.snapshotJPEG() {
-                    do {
-                        let result = try await GeminiCoachService().analyze(
-                            jpeg: jpeg,
-                            apiKey: settings.trimmedKey
-                        )
-                        guard !Task.isCancelled else { break }
-                        apply(result)
-                    } catch is CancellationError {
-                        break
-                    } catch {
-                        guard !Task.isCancelled else { break }
-                        errorNote = note(for: error)
-                    }
-                } else {
-                    errorNote = "Starting camera…"
-                }
-                isAnalyzing = false
-            }
-
-            do {
-                try await Task.sleep(for: .seconds(3))
-            } catch {
-                break
-            }
-        }
-
-        isAnalyzing = false
-    }
-
-    @MainActor
-    private func apply(_ new: CoachFeedback) {
-        let old = feedback
-        let wasReady = (old?.score ?? 0) >= 8
-        let isReady = new.score >= 8
-
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-            feedback = new
-            errorNote = nil
-        }
-
-        if isReady && !wasReady {
-            // Emerald "Ready" state: subtle haptic feedback.
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-            }
-        } else if old?.arrow != new.arrow {
-            UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.55)
-        }
-    }
-
-    private func note(for error: Error) -> String {
-        if let coachError = error as? GeminiCoachService.CoachError {
-            switch coachError {
-            case .missingKey:
-                return "Add a Gemini API key in Settings"
-            case .server(let code) where code == 400 || code == 401 || code == 403:
-                return "API key was rejected. Check it in Settings."
-            default:
-                return "Coach is offline. Retrying…"
-            }
-        }
-        return "Coach is offline. Retrying…"
     }
 }
