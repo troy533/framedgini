@@ -40,7 +40,7 @@ actor GeminiClient {
     private let minimumInterval: TimeInterval
     private var lastRequestStart = Date.distantPast
     private var cache: [String: CacheEntry] = [:]
-    private var inFlight: [String: Task<String, GeminiError>] = [:]
+    private var inFlight: [String: Task<String, Error>] = [:]
 
     private struct CacheEntry {
         let text: String
@@ -86,7 +86,7 @@ actor GeminiClient {
         } else {
             let request = try buildRequest(prompt: prompt, images: images, schema: schema, apiKey: key, model: model)
             let session = self.session
-            let task = Task<String, GeminiError> {
+            let task = Task<String, Error> {
                 do {
                     let (data, response) = try await session.data(for: request)
                     guard let http = response as? HTTPURLResponse else {
