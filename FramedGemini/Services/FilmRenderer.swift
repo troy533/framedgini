@@ -53,8 +53,8 @@ final class FilmRenderer {
     private func applyLook(_ image: CIImage, look: FilmLook, extent: CGRect) -> CIImage {
         let cube = CIFilter.colorCube()
         cube.inputImage = image
-        cube.inputCubeDimension = Float(cubeDimension)
-        cube.inputCubeData = cubeData(for: look)
+        cube.cubeDimension = Float(cubeDimension)
+        cube.cubeData = cubeData(for: look)
         return cube.outputImage?.cropped(to: extent) ?? image
     }
 
@@ -167,7 +167,7 @@ final class FilmRenderer {
         if abs(adjustments.exposure) > 0.001 {
             let filter = CIFilter.exposureAdjust()
             filter.inputImage = current
-            filter.inputEV = Float(adjustments.exposure * 1.6)
+            filter.ev = Float(adjustments.exposure * 1.6)
             if let out = filter.outputImage { current = out }
         }
 
@@ -179,28 +179,28 @@ final class FilmRenderer {
             func point(_ x: Float, _ y: Float) -> CGPoint {
                 CGPoint(x: CGFloat(x), y: CGFloat(min(1, max(0, y))))
             }
-            filter.inputPoint0 = point(0.0, s * 0.07)
-            filter.inputPoint1 = point(0.25, 0.25 + s * 0.10 + h * 0.015)
-            filter.inputPoint2 = point(0.5, 0.5)
-            filter.inputPoint3 = point(0.75, 0.75 + h * 0.10 + s * 0.02)
-            filter.inputPoint4 = point(1.0, 1.0 + h * 0.05)
+            filter.point0 = point(0.0, s * 0.07)
+            filter.point1 = point(0.25, 0.25 + s * 0.10 + h * 0.015)
+            filter.point2 = point(0.5, 0.5)
+            filter.point3 = point(0.75, 0.75 + h * 0.10 + s * 0.02)
+            filter.point4 = point(1.0, 1.0 + h * 0.05)
             if let out = filter.outputImage?.cropped(to: extent) { current = out }
         }
 
         if abs(adjustments.contrast) > 0.001 {
             let filter = CIFilter.colorControls()
             filter.inputImage = current
-            filter.inputContrast = Float(1.0 + adjustments.contrast * 0.45)
-            filter.inputBrightness = 0
-            filter.inputSaturation = 1
+            filter.contrast = Float(1.0 + adjustments.contrast * 0.45)
+            filter.brightness = 0
+            filter.saturation = 1
             if let out = filter.outputImage { current = out }
         }
 
         if abs(adjustments.warmth) > 0.001 || abs(adjustments.tint) > 0.001 {
             let filter = CIFilter.temperatureAndTint()
             filter.inputImage = current
-            filter.inputNeutral = CIVector(x: 6500, y: 0)
-            filter.inputTargetNeutral = CIVector(
+            filter.neutral = CIVector(x: 6500, y: 0)
+            filter.targetNeutral = CIVector(
                 x: CGFloat(6500 + adjustments.warmth * 2200),
                 y: CGFloat(adjustments.tint * 55)
             )
@@ -210,7 +210,7 @@ final class FilmRenderer {
         if abs(adjustments.vibrance) > 0.001 {
             let filter = CIFilter.vibrance()
             filter.inputImage = current
-            filter.inputAmount = Float(adjustments.vibrance * 1.1)
+            filter.amount = Float(adjustments.vibrance * 1.1)
             if let out = filter.outputImage { current = out }
         }
 
@@ -218,13 +218,13 @@ final class FilmRenderer {
             if adjustments.clarity > 0 {
                 let filter = CIFilter.unsharpMask()
                 filter.inputImage = current
-                filter.inputRadius = Float(max(extent.width, extent.height) * 0.006)
-                filter.inputIntensity = Float(adjustments.clarity * 0.9)
+                filter.radius = Float(max(extent.width, extent.height) * 0.006)
+                filter.intensity = Float(adjustments.clarity * 0.9)
                 if let out = filter.outputImage?.cropped(to: extent) { current = out }
             } else {
                 let blur = CIFilter.gaussianBlur()
                 blur.inputImage = current
-                blur.inputRadius = Float(max(extent.width, extent.height) * 0.004 * -adjustments.clarity)
+                blur.radius = Float(max(extent.width, extent.height) * 0.004 * -adjustments.clarity)
                 if let blurred = blur.outputImage?.cropped(to: extent) {
                     current = dissolve(from: current, to: blurred, time: CGFloat(min(0.85, -adjustments.clarity)))
                 }
@@ -234,8 +234,8 @@ final class FilmRenderer {
         if abs(adjustments.vignette) > 0.001 {
             let filter = CIFilter.vignette()
             filter.inputImage = current
-            filter.inputIntensity = Float(adjustments.vignette * 0.9)
-            filter.inputRadius = 1.6
+            filter.intensity = Float(adjustments.vignette * 0.9)
+            filter.radius = 1.6
             if let out = filter.outputImage?.cropped(to: extent) { current = out }
         }
 
@@ -251,37 +251,37 @@ final class FilmRenderer {
         if effects.halation > 0.001 {
             let extract = CIFilter.colorMatrix()
             extract.inputImage = current
-            extract.inputR = CIVector(x: 2.4, y: 0, z: 0, w: 0)
-            extract.inputG = CIVector(x: 0, y: 2.4, z: 0, w: 0)
-            extract.inputB = CIVector(x: 0, y: 0, z: 2.4, w: 0)
-            extract.inputA = CIVector(x: 0, y: 0, z: 0, w: 1)
-            extract.inputBiasVector = CIVector(x: -1.05, y: -1.05, z: -1.05, w: 0)
+            extract.redVector = CIVector(x: 2.4, y: 0, z: 0, w: 0)
+            extract.greenVector = CIVector(x: 0, y: 2.4, z: 0, w: 0)
+            extract.blueVector = CIVector(x: 0, y: 0, z: 2.4, w: 0)
+            extract.alphaVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+            extract.biasVector = CIVector(x: -1.05, y: -1.05, z: -1.05, w: 0)
 
             if let extracted = extract.outputImage?.cropped(to: extent) {
                 let clamp = CIFilter.colorClamp()
                 clamp.inputImage = extracted
-                clamp.inputMinComponents = CIVector(x: 0, y: 0, z: 0, w: 0)
-                clamp.inputMaxComponents = CIVector(x: 1, y: 1, z: 1, w: 1)
+                clamp.minComponents = CIVector(x: 0, y: 0, z: 0, w: 0)
+                clamp.maxComponents = CIVector(x: 1, y: 1, z: 1, w: 1)
 
                 var highlights = clamp.outputImage ?? extracted
 
                 let tint = CIFilter.colorMatrix()
                 tint.inputImage = highlights
-                tint.inputR = CIVector(x: 1.0, y: 0, z: 0, w: 0)
-                tint.inputG = CIVector(x: 0, y: 0.55, z: 0, w: 0)
-                tint.inputB = CIVector(x: 0, y: 0, z: 0.30, w: 0)
-                tint.inputA = CIVector(x: 0, y: 0, z: 0, w: 1)
-                tint.inputBiasVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+                tint.redVector = CIVector(x: 1.0, y: 0, z: 0, w: 0)
+                tint.greenVector = CIVector(x: 0, y: 0.55, z: 0, w: 0)
+                tint.blueVector = CIVector(x: 0, y: 0, z: 0.30, w: 0)
+                tint.alphaVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+                tint.biasVector = CIVector(x: 0, y: 0, z: 0, w: 0)
                 if let tinted = tint.outputImage?.cropped(to: extent) { highlights = tinted }
 
                 let blur = CIFilter.gaussianBlur()
                 blur.inputImage = highlights
-                blur.inputRadius = Float(max(extent.width, extent.height) * 0.018)
+                blur.radius = Float(max(extent.width, extent.height) * 0.018)
 
                 if let blurred = blur.outputImage?.cropped(to: extent) {
                     let screen = CIFilter.screenBlendMode()
                     screen.inputImage = blurred
-                    screen.inputBackgroundImage = current
+                    screen.backgroundImage = current
                     if let out = screen.outputImage?.cropped(to: extent) {
                         current = dissolve(from: current, to: out, time: CGFloat(min(0.9, effects.halation)))
                     }
@@ -296,15 +296,15 @@ final class FilmRenderer {
 
             func leak(center: CGPoint, radius: Float, color: CIColor, time: CGFloat) -> CIImage {
                 let gradient = CIFilter.radialGradient()
-                gradient.inputCenter = center
-                gradient.inputRadius0 = 0
-                gradient.inputRadius1 = radius
-                gradient.inputColor0 = color
-                gradient.inputColor1 = CIColor(red: color.red, green: color.green, blue: color.blue, alpha: 0)
+                gradient.center = center
+                gradient.radius0 = 0
+                gradient.radius1 = radius
+                gradient.color0 = color
+                gradient.color1 = CIColor(red: color.red, green: color.green, blue: color.blue, alpha: 0)
                 guard let leakImage = gradient.outputImage?.cropped(to: extent) else { return current }
                 let screen = CIFilter.screenBlendMode()
                 screen.inputImage = leakImage
-                screen.inputBackgroundImage = current
+                screen.backgroundImage = current
                 guard let out = screen.outputImage?.cropped(to: extent) else { return current }
                 return dissolve(from: current, to: out, time: time)
             }
@@ -342,13 +342,13 @@ final class FilmRenderer {
             let tiled = tileImage(tile, to: extent)
             let mono = CIFilter.colorControls()
             mono.inputImage = tiled
-            mono.inputSaturation = 0
-            mono.inputContrast = 1.5
-            mono.inputBrightness = 0
+            mono.saturation = 0
+            mono.contrast = 1.5
+            mono.brightness = 0
             if let noise = mono.outputImage?.cropped(to: extent) {
                 let blend = CIFilter.softLightBlendMode()
                 blend.inputImage = noise
-                blend.inputBackgroundImage = current
+                blend.backgroundImage = current
                 if let grainBlend = blend.outputImage?.cropped(to: extent) {
                     current = dissolve(from: current, to: grainBlend, time: CGFloat(min(0.85, effects.grain * 0.9)))
                 }
@@ -359,7 +359,7 @@ final class FilmRenderer {
         if effects.dust > 0.001, let overlay = dustOverlay(extent: extent) {
             let blend = CIFilter.softLightBlendMode()
             blend.inputImage = overlay
-            blend.inputBackgroundImage = current
+            blend.backgroundImage = current
             if let out = blend.outputImage?.cropped(to: extent) {
                 current = dissolve(from: current, to: out, time: CGFloat(min(0.9, effects.dust * 0.85)))
             }
@@ -371,8 +371,8 @@ final class FilmRenderer {
     private func dissolve(from base: CIImage, to target: CIImage, time: CGFloat) -> CIImage {
         let filter = CIFilter.dissolveTransition()
         filter.inputImage = base
-        filter.inputTargetImage = target
-        filter.inputTime = Float(min(1, max(0, time)))
+        filter.targetImage = target
+        filter.time = Float(min(1, max(0, time)))
         return filter.outputImage ?? base
     }
 
