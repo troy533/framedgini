@@ -2,13 +2,22 @@ import SwiftUI
 import PhotosUI
 import UIKit
 
-/// Main camera screen: full-bleed AVFoundation viewfinder, top HUD, draggable framing box,
-/// live "What Framed sees" card, framing hints, zoom pills, Gallery picker, shutter, and Shot Coach.
+/// Main camera screen.
+/// Launch state is a clean viewfinder with no framing box. Tapping "Analysis" spawns a compact
+/// target reticle, runs Vision saliency + optional Gemini scene analysis, and as soon as the
+/// camera center stays inside the reticle (dwell + haptic) the UI expands into full framing mode.
 struct CameraScreen: View {
     @EnvironmentObject private var settings: SettingsStore
     @StateObject private var camera = CameraController()
     @Environment(\.scenePhase) private var scenePhase
 
+    enum CameraPhase {
+        case idle
+        case reticle
+        case expanded
+    }
+
+    @State private var phase: CameraPhase = .idle
     @State private var framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
     @State private var aspect: CameraAspectRatio = .portrait34
     @State private var framingMode: FramingMode = .manual
@@ -16,6 +25,7 @@ struct CameraScreen: View {
     @State private var squareLock = false
     @State private var previewLook: FilmLook = .honey
     @State private var viewAspect: CGFloat = 9.0 / 19.5
+    @State private var viewSize: CGSize = .zero
     @State private var miniPreview: UIImage?
     @State private var lastThumbnail: UIImage?
     @State private var pickerItem: PhotosPickerItem?
@@ -25,6 +35,17 @@ struct CameraScreen: View {
     @State private var shot: CapturedShot?
     @State private var shutterFlash = false
     @State private var cameraClosed = false
+
+    // Analysis / reticle flow state.
+    @State private var reticleCenter = CGPoint(x: 0.5, y: 0.41)
+    @State private var dwellProgress: Double = 0
+    @State private var reticleAligned = false
+    @State private var sceneAnalysis: AISceneAnalysis?
+    @State private var analysisNote: String?
+    @State private var analysisUsedOffline = false
+    @State private var analysisStage = "Finding your subject…"
+    @State private var analysisTask: Task<Void, Never>?
+    @State private var analysisRequestTask: Task<Void, Never>?
 
     private enum CameraSheet: Identifiable {
         case settings
@@ -48,6 +69,11 @@ struct CameraScreen: View {
         let look: FilmLook
     }
 
+    private struct AutoKey: Hashable {
+        let mode: FramingMode
+        let expanded: Bool
+    }
+
     private let safeBounds = CGRect(x: 0.045, y: 0.17, width: 0.91, height: 0.47)
 
     var body: some View {
@@ -56,9 +82,11 @@ struct CameraScreen: View {
             cameraContent(size: size)
                 .onAppear {
                     viewAspect = size.width / max(1, size.height)
+                    viewSize = size
                 }
                 .onChange(of: size) { _, newSize in
                     viewAspect = newSize.width / max(1, newSize.height)
+                    viewSize = newSize
                 }
         }
         .ignoresSafeArea()
@@ -73,15 +101,17 @@ struct CameraScreen: View {
             camera.prepareForCamera()
         }
         .onDisappear {
+            cancelAnalysis()
             camera.stop()
         }
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
+        .onChange(of: scenePhase) { _, newPhase in
+            switch newPhase {
             case .active:
                 if camera.isAuthorized && !cameraClosed {
                     camera.prepareForCamera()
                 }
             case .background:
+                cancelAnalysis()
                 camera.stop()
             default:
                 break
@@ -93,7 +123,7 @@ struct CameraScreen: View {
         .task(id: MiniKey(frameID: camera.frameID, x: framingRect.minX, y: framingRect.minY, width: framingRect.width, height: framingRect.height, aspect: viewAspect, look: previewLook)) {
             renderMiniPreview()
         }
-        .task(id: framingMode) {
+        .task(id: AutoKey(mode: framingMode, expanded: phase == .expanded)) {
             await runAutoFraming()
         }
     }
@@ -142,7 +172,7 @@ struct CameraScreen: View {
                 .ignoresSafeArea()
             }
 
-            if settings.showGrid && camera.isAuthorized {
+            if settings.showGrid && camera.isAuthorized && phase == .expanded {
                 GridLines()
                     .stroke(Color.white.opacity(0.26), lineWidth: 0.8)
                     .ignoresSafeArea()
@@ -161,23 +191,7 @@ struct CameraScreen: View {
             .allowsHitTesting(false)
 
             if camera.isAuthorized && !camera.permissionDenied {
-                FramingOverlay(
-                    rect: $framingRect,
-                    viewSize: size,
-                    bounds: safeBounds,
-                    lockAspect: lockAspect,
-                    squareLock: squareLock,
-                    snapToCenter: settings.snapToCenter,
-                    showReticle: settings.showReticle,
-                    isInteractive: framingMode == .manual,
-                    accent: Theme.yellow
-                )
-                .ignoresSafeArea()
-
-                miniPreviewCard
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .padding(.trailing, 12)
-                    .padding(.bottom, 236)
+                analysisLayers(size: size)
             }
 
             VStack(spacing: 0) {
@@ -224,6 +238,60 @@ struct CameraScreen: View {
             }
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.84), value: toast)
+    }
+
+    // MARK: - Phase overlays
+
+    @ViewBuilder
+    private func analysisLayers(size: CGSize) -> some View {
+        switch phase {
+        case .idle:
+            EmptyView()
+        case .reticle:
+            ReticleOverlay(
+                center: reticleCenter,
+                viewSize: size,
+                progress: dwellProgress,
+                inside: reticleAligned,
+                subjectLabels: reticleLabels,
+                statusText: analysisStage,
+                accent: Theme.yellow
+            )
+            .ignoresSafeArea()
+        case .expanded:
+            FramingOverlay(
+                rect: $framingRect,
+                viewSize: size,
+                bounds: safeBounds,
+                lockAspect: lockAspect,
+                squareLock: squareLock,
+                snapToCenter: settings.snapToCenter,
+                showReticle: settings.showReticle,
+                isInteractive: framingMode == .manual,
+                accent: Theme.yellow
+            )
+            .ignoresSafeArea()
+
+            if let analysis = sceneAnalysis, !analysis.subjects.isEmpty {
+                SubjectLabelsOverlay(
+                    subjects: analysis.subjects,
+                    viewSize: size,
+                    accent: Theme.yellow,
+                    maxCount: 3
+                )
+                .ignoresSafeArea()
+            }
+
+            miniPreviewCard
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding(.trailing, 12)
+                .padding(.bottom, 236)
+        }
+    }
+
+    private var reticleLabels: [String] {
+        guard let analysis = sceneAnalysis else { return [] }
+        return Array(analysis.subjects.prefix(2).map { $0.label })
     }
 
     // MARK: - Top HUD
@@ -413,11 +481,118 @@ struct CameraScreen: View {
 
     // MARK: - Bottom HUD
 
+    @ViewBuilder
     private var bottomHUD: some View {
+        switch phase {
+        case .idle:
+            idleHUD
+        case .reticle:
+            reticleHUD
+        case .expanded:
+            expandedHUD
+        }
+    }
+
+    private var analysisSubtitle: String {
+        if settings.offlineMode { return "Find your subject · on-device Vision" }
+        if !settings.hasKey { return "Find your subject · Vision fallback" }
+        return "Find your subject · Gemini + Vision"
+    }
+
+    private var idleHUD: some View {
+        VStack(spacing: 12) {
+            Button {
+                startAnalysis()
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 15, weight: .bold))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Analysis")
+                            .font(Theme.rounded(15, weight: .heavy))
+                        Text(analysisSubtitle)
+                            .font(Theme.sans(10, weight: .semibold))
+                            .opacity(0.72)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 11, weight: .black))
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 11)
+                .background(Capsule().fill(Theme.yellow))
+                .shadow(color: Theme.yellow.opacity(0.35), radius: 12, y: 4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Start Analysis")
+
+            HStack(alignment: .center, spacing: 0) {
+                galleryButton
+                Spacer()
+                shutterButton
+                Spacer()
+                coachButton
+            }
+            .padding(.horizontal, 12)
+        }
+        .padding(.bottom, 8)
+    }
+
+    private var reticleGuidance: String {
+        if reticleAligned { return "Hold steady — locking…" }
+        let dx = reticleCenter.x - 0.5
+        let dy = reticleCenter.y - 0.5
+        if abs(dx) > abs(dy) {
+            return dx > 0 ? "Move your phone right" : "Move your phone left"
+        }
+        return dy > 0 ? "Move your phone down" : "Move your phone up"
+    }
+
+    private var reticleHUD: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 7) {
+                Image(systemName: reticleAligned ? "scope" : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 12, weight: .bold))
+                Text(reticleGuidance)
+                    .font(Theme.rounded(13, weight: .bold))
+            }
+            .foregroundStyle(reticleAligned ? Theme.yellow : Color.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .glassCapsule()
+
+            Text(analysisNote ?? "Aim the centre crosshair into the target box. Hold still to lock and expand framing.")
+                .font(Theme.sans(11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.72))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 26)
+
+            Button {
+                cancelAnalysis()
+            } label: {
+                Text("Cancel analysis")
+                    .font(Theme.rounded(13, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 11)
+                    .glassCapsule()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel analysis")
+        }
+        .padding(.bottom, 16)
+    }
+
+    private var expandedHUD: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
                 modeToggle
                 Spacer(minLength: 6)
+                chip(title: "AI", active: false) {
+                    startAnalysis()
+                }
                 chip(title: "Lock", active: lockAspect && !squareLock) {
                     lockAspect.toggle()
                     if lockAspect { squareLock = false }
@@ -504,6 +679,12 @@ struct CameraScreen: View {
     private var hint: (text: String, symbol: String) {
         if !camera.horizonLevel {
             return ("Level horizon", "arrow.left.and.right")
+        }
+        if let tip = sceneAnalysis?.primaryTip,
+           !tip.isEmpty,
+           tip != "Framing looks balanced",
+           tip != "Level horizon" {
+            return (tip, "sparkles")
         }
         let dx = framingRect.midX - 0.5
         let dy = framingRect.midY - 0.42
@@ -744,9 +925,188 @@ struct CameraScreen: View {
         .transition(.opacity)
     }
 
+    // MARK: - Analysis flow (reticle -> dwell lock -> expand)
+
+    private func startAnalysis() {
+        guard camera.isAuthorized, !camera.permissionDenied else {
+            showToast("Camera access is needed for Analysis")
+            return
+        }
+        analysisTask?.cancel()
+        analysisTask = nil
+        analysisRequestTask?.cancel()
+        analysisRequestTask = nil
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+            phase = .reticle
+            dwellProgress = 0
+            reticleAligned = false
+            sceneAnalysis = nil
+            analysisNote = nil
+            analysisUsedOffline = false
+            analysisStage = "Finding your subject…"
+            reticleCenter = CGPoint(x: 0.5, y: 0.41)
+        }
+
+        let config = AIConfig(settings: settings)
+        let aspectSnapshot = viewAspect
+        let horizonSnapshot = camera.horizonLevel
+        let initialFrame = camera.liveFrame
+
+        if let frame = initialFrame {
+            updateReticleTarget(from: frame)
+            let seed = "reticle-\(camera.frameID)"
+            analysisRequestTask = Task {
+                let outcome = await AIService.analyzeScene(
+                    image: frame,
+                    config: config,
+                    horizonLevel: horizonSnapshot,
+                    imageAspect: aspectSnapshot,
+                    cacheKey: seed
+                )
+                await MainActor.run {
+                    guard phase == .reticle || phase == .expanded else { return }
+                    sceneAnalysis = outcome.value
+                    analysisUsedOffline = outcome.usedOffline
+                    analysisNote = outcome.note
+                    previewLook = outcome.value.recipe.filmLook
+                    analysisStage = outcome.value.primaryTip
+                    let center = outcome.value.smartCrop.cgRect
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.84)) {
+                        reticleCenter = clampedReticleCenter(CGPoint(x: center.midX, y: center.midY))
+                    }
+                }
+            }
+        } else {
+            analysisStage = "Look for your subject"
+        }
+
+        analysisTask = Task { @MainActor in
+            var dwellStart: Date?
+            var lastVisionUpdate = Date.distantPast
+            while !Task.isCancelled {
+                guard phase == .reticle else { break }
+                let now = Date()
+                if sceneAnalysis == nil, now.timeIntervalSince(lastVisionUpdate) > 0.55 {
+                    lastVisionUpdate = now
+                    if let frame = camera.liveFrame {
+                        updateReticleTarget(from: frame)
+                    }
+                }
+                let w = max(1, viewSize.width)
+                let h = max(1, viewSize.height)
+                let dx = (reticleCenter.x - 0.5) * w
+                let dy = (reticleCenter.y - 0.5) * h
+                let inside = (dx * dx + dy * dy).squareRoot() < 46
+                if inside != reticleAligned {
+                    reticleAligned = inside
+                }
+                if inside {
+                    if dwellStart == nil {
+                        dwellStart = now
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                    let elapsed = now.timeIntervalSince(dwellStart ?? now)
+                    dwellProgress = min(1, elapsed / 0.85)
+                    if elapsed >= 0.85 {
+                        lockAnalysis()
+                        return
+                    }
+                } else {
+                    dwellStart = nil
+                    if dwellProgress != 0 {
+                        dwellProgress = 0
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+        }
+    }
+
+    private func updateReticleTarget(from frame: UIImage) {
+        var target: CGPoint?
+        if let subject = VisionFraming.suggestedRect(for: frame, aspectLock: false) {
+            target = CGPoint(x: subject.midX, y: subject.midY)
+        } else {
+            let signals = LocalVision.signals(for: frame)
+            if let salient = signals.saliency.first {
+                target = CGPoint(x: salient.midX, y: salient.midY)
+            } else if let face = signals.faces.first {
+                target = CGPoint(x: face.midX, y: face.midY)
+            }
+        }
+        guard let target else { return }
+        let clamped = clampedReticleCenter(target)
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
+            reticleCenter = clamped
+        }
+    }
+
+    private func clampedReticleCenter(_ point: CGPoint) -> CGPoint {
+        CGPoint(
+            x: min(max(point.x, 0.2), 0.8),
+            y: min(max(point.y, 0.26), 0.66)
+        )
+    }
+
+    private func lockAnalysis() {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        analysisTask?.cancel()
+        analysisTask = nil
+        analysisRequestTask?.cancel()
+        analysisRequestTask = nil
+
+        if let analysis = sceneAnalysis {
+            aspect = analysis.cameraAspect
+            previewLook = analysis.recipe.filmLook
+        }
+        let target = expandedFramingRect()
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
+            framingRect = target
+            phase = .expanded
+            dwellProgress = 1
+        }
+        if let analysis = sceneAnalysis {
+            let zoom = OfflineAI.snapZoom(analysis.zoom)
+            if abs(zoom - Double(camera.zoomLevel)) > 0.05 {
+                camera.setZoom(CGFloat(zoom))
+            }
+        }
+        showToast(analysisUsedOffline ? "Locked · on-device analysis" : "Locked · Gemini analysis")
+    }
+
+    private func expandedFramingRect() -> CGRect {
+        if let crop = sceneAnalysis?.smartCrop.cgRect, crop.width > 0.12, crop.height > 0.12 {
+            let w = min(max(0.24, crop.width), safeBounds.width)
+            let h = min(max(0.22, crop.height), safeBounds.height)
+            let x = min(max(safeBounds.minX, crop.midX - w / 2), safeBounds.maxX - w)
+            let y = min(max(safeBounds.minY, crop.midY - h / 2), safeBounds.maxY - h)
+            return CGRect(x: x, y: y, width: w, height: h)
+        }
+        let w: CGFloat = 0.66
+        let h: CGFloat = 0.46
+        return CGRect(x: 0.5 - w / 2, y: 0.5 - h / 2, width: w, height: h)
+    }
+
+    private func cancelAnalysis() {
+        analysisTask?.cancel()
+        analysisTask = nil
+        analysisRequestTask?.cancel()
+        analysisRequestTask = nil
+        if phase == .reticle {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                phase = .idle
+                dwellProgress = 0
+                reticleAligned = false
+            }
+        }
+    }
+
     // MARK: - Actions
 
     private func closeCamera() {
+        cancelAnalysis()
         withAnimation(.easeInOut(duration: 0.25)) {
             cameraClosed = true
         }
@@ -786,21 +1146,25 @@ struct CameraScreen: View {
         Task {
             guard let data = try? await item.loadTransferable(type: Data.self),
                   let image = UIImage(data: data) else {
-                showToast("Could not open that photo.")
-                pickerItem = nil
+                await MainActor.run {
+                    showToast("Could not open that photo.")
+                    pickerItem = nil
+                }
                 return
             }
-            let fixed = image.normalizedUp()
-            lastThumbnail = fixed
-            shot = CapturedShot(
-                fullImage: fixed,
-                framedImage: fixed,
-                framingRect: CGRect(x: 0, y: 0, width: 1, height: 1),
-                viewAspect: fixed.size.width / max(1, fixed.size.height),
-                aspect: .portrait34,
-                captureDate: Date()
-            )
-            pickerItem = nil
+            await MainActor.run {
+                let fixed = image.normalizedUp()
+                lastThumbnail = fixed
+                shot = CapturedShot(
+                    fullImage: fixed,
+                    framedImage: fixed,
+                    framingRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+                    viewAspect: fixed.size.width / max(1, fixed.size.height),
+                    aspect: .portrait34,
+                    captureDate: Date()
+                )
+                pickerItem = nil
+            }
         }
     }
 
@@ -811,9 +1175,9 @@ struct CameraScreen: View {
     }
 
     private func runAutoFraming() async {
-        guard framingMode == .auto else { return }
+        guard framingMode == .auto, phase == .expanded else { return }
         while !Task.isCancelled {
-            if camera.permissionDenied || cameraClosed { return }
+            if phase != .expanded || framingMode != .auto || camera.permissionDenied || cameraClosed { return }
             if let frame = camera.liveFrame,
                let suggested = VisionFraming.suggestedRect(for: frame, aspectLock: squareLock) {
                 let width = min(safeBounds.width, max(0.2, suggested.width))
