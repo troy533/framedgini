@@ -272,16 +272,6 @@ struct CameraScreen: View {
             )
             .ignoresSafeArea()
 
-            if let analysis = sceneAnalysis, !analysis.subjects.isEmpty {
-                SubjectLabelsOverlay(
-                    subjects: analysis.subjects,
-                    viewSize: size,
-                    accent: Theme.yellow,
-                    maxCount: 3
-                )
-                .ignoresSafeArea()
-            }
-
             miniPreviewCard
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .padding(.trailing, 12)
@@ -588,11 +578,34 @@ struct CameraScreen: View {
     private var expandedHUD: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
-                modeToggle
-                Spacer(minLength: 6)
+                chip(title: "Manual", active: framingMode == .manual) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        framingMode = .manual
+                    }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    activeSheet = .coach
+                } label: {
+                    Text("Coach")
+                        .font(Theme.rounded(11, weight: .heavy))
+                        .foregroundStyle(Color.white.opacity(0.88))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background {
+                            Capsule().fill(Color.white.opacity(0.16))
+                        }
+                        .overlay {
+                            Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Coach")
                 chip(title: "AI", active: false) {
                     startAnalysis()
                 }
+                Spacer(minLength: 6)
                 chip(title: "Lock", active: lockAspect && !squareLock) {
                     lockAspect.toggle()
                     if lockAspect { squareLock = false }
@@ -605,8 +618,6 @@ struct CameraScreen: View {
                 }
             }
             .padding(.horizontal, 2)
-
-            hintPill
 
             zoomSelector
 
