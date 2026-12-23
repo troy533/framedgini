@@ -1,7 +1,7 @@
 import UIKit
 
 /// On-device fallback for every AI feature. Uses Vision saliency/faces and pixel metrics.
-en/// Real, deterministic output: nothing is a stub, and no feature ever hard-locks.
+/// Real, deterministic output: nothing is a stub, and no feature ever hard-locks.
 enum OfflineAI {
     // MARK: - Scene analysis
 
@@ -245,7 +245,7 @@ enum OfflineAI {
             eff = AIEffects(grain: 0.38, lightLeak: 0.12, halation: 0.14, dust: 0.2)
             frame = "cream"
         case .clear:
-            adj = AIAdjustments(exposure: 0.04, contrast: 0.06, highlights: -0.14, shadows: 0.06, clarity: 0.08)
+            adj = AIAdjustments(exposure: 0.04, contrast: 0.06, highlights: -0.14, shadows: 0.06, warmth: 0.0, vibrance: 0.0, clarity: 0.08, vignette: 0)
             eff = AIEffects(grain: 0.12, lightLeak: 0, halation: 0, dust: 0)
             frame = "white"
         case .neo:
@@ -261,7 +261,7 @@ enum OfflineAI {
             eff = AIEffects(grain: 0.3, lightLeak: 0.12, halation: 0.42, dust: 0.03)
             frame = "matteBlack"
         case .ilfordHP5:
-            adj = AIAdjustments(exposure: 0.02, contrast: 0.18, highlights: -0.08, shadows: 0.1, clarity: 0.16, vignette: 0.14)
+            adj = AIAdjustments(exposure: 0.02, contrast: 0.18, highlights: -0.08, shadows: 0.1, warmth: 0.0, vibrance: 0.0, clarity: 0.16, vignette: 0.14)
             eff = AIEffects(grain: 0.4, lightLeak: 0, halation: 0.04, dust: 0.08)
             frame = "matteBlack"
         }
@@ -640,7 +640,7 @@ enum OfflineAI {
         if brightness > 0.72 {
             return AIRecipe(
                 look: "clear",
-                adjustments: AIAdjustments(exposure: -0.14, contrast: 0.12, highlights: -0.24, shadows: 0.06, warmth: -0.02, vibrance: -0.06, clarity: 0.1),
+                adjustments: AIAdjustments(exposure: -0.14, contrast: 0.12, highlights: -0.24, shadows: 0.06, warmth: -0.02, vibrance: -0.06, clarity: 0.1, vignette: 0),
                 effects: AIEffects(grain: 0.16, lightLeak: 0, halation: 0, dust: 0),
                 frameStyle: "white"
             )
@@ -664,7 +664,7 @@ enum OfflineAI {
         if saturation < 0.16 && contrast > 0.35 {
             return AIRecipe(
                 look: "ilfordHP5",
-                adjustments: AIAdjustments(contrast: 0.16, highlights: -0.08, shadows: 0.1, clarity: 0.16, vignette: 0.12),
+                adjustments: AIAdjustments(exposure: 0, contrast: 0.16, highlights: -0.08, shadows: 0.1, vibrance: 0, clarity: 0.16, vignette: 0.12),
                 effects: AIEffects(grain: 0.34, lightLeak: 0, halation: 0.04, dust: 0.04),
                 frameStyle: "matteBlack"
             )
