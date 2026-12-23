@@ -20,6 +20,24 @@ enum CameraAspectRatio: String, CaseIterable, Identifiable, Hashable {
         case .square: return 1.0
         }
     }
+
+    /// Parses loose text such as "3:4", "portrait", "wide" or "square".
+    static func parse(_ text: String) -> CameraAspectRatio? {
+        let cleaned = text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "x", with: ":")
+            .replacingOccurrences(of: "X", with: ":")
+            .replacingOccurrences(of: "/", with: ":")
+        if let direct = CameraAspectRatio(rawValue: cleaned) { return direct }
+        switch cleaned.lowercased() {
+        case "portrait", "34": return .portrait34
+        case "landscape", "43": return .landscape43
+        case "wide", "cinematic", "169": return .wide169
+        case "square", "11": return .square
+        default: return nil
+        }
+    }
 }
 
 // MARK: - Framing mode
