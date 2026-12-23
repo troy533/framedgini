@@ -32,7 +32,12 @@ struct CoachPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
-                    askCard
+                    if isLoading && advice == nil {
+                        ProgressView("Reading the frame…")
+                            .tint(Theme.yellow)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                    }
                     if let advice {
                         adviceCard(advice)
                     }
@@ -44,6 +49,11 @@ struct CoachPanel: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onAppear {
+            if advice == nil && !isLoading {
+                ask()
+            }
+        }
     }
 
     private var header: some View {
@@ -168,7 +178,10 @@ struct CoachPanel: View {
             VStack(spacing: 8) {
                 adviceRow(label: "Film look", value: advice.look.name)
                 adviceRow(label: "Frame", value: advice.frameStyle.name)
-                adviceRow(label: "Grade", value: gradeSummary(advice))
+                adviceRow(
+                    label: "Grade",
+                    value: gradeSummary(advice)
+                )
                 adviceRow(label: "Grain", value: "\(Int((advice.grain * 100).rounded()))%")
             }
 
@@ -189,6 +202,12 @@ struct CoachPanel: View {
                     .background(Capsule().fill(Theme.studio))
                 }
                 .buttonStyle(.plain)
+            }
+            if let infoNote {
+                Text(infoNote)
+                    .font(Theme.sans(12, weight: .medium))
+                    .foregroundStyle(Theme.creamInk.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(18)
