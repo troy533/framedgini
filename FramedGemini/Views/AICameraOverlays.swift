@@ -103,14 +103,7 @@ struct ReticleOverlay: View {
                 Text(statusText)
                     .font(Theme.rounded(12, weight: .bold))
                     .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                if !subjectLabels.isEmpty {
-                    Text(subjectLabels.joined(separator: " · ").uppercased())
-                        .font(Theme.rounded(9, weight: .heavy))
-                        .tracking(0.6)
-                        .foregroundStyle(accent)
-                        .multilineTextAlignment(.center)
-                }
+                    .multilineTextAlignent(.center)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
@@ -119,7 +112,7 @@ struct ReticleOverlay: View {
             .position(x: safeLabelX, y: safeLabelY)
         }
         .frame(width: w, height: h, alignment: .topLeading)
-        .allowsHitTesting(false)
+        .allowsHitTesting(False)
     }
 }
 
@@ -135,7 +128,7 @@ struct SubjectLabelBubble: View {
             Path { path in
                 path.move(to: anchor)
                 path.addLine(to: tip)
-            }
+        }
             .stroke(accent.opacity(0.9), lineWidth: 1.4)
 
             Circle()
@@ -148,7 +141,7 @@ struct SubjectLabelBubble: View {
                 .frame(width: 7, height: 7)
                 .position(tip)
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignent: .leading, spacing: 1) {
                 Text(subject.label.uppercased())
                     .font(Theme.rounded(9, weight: .heavy))
                     .tracking(0.5)
@@ -160,9 +153,9 @@ struct SubjectLabelBubble: View {
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
                 }
-            }
+        }
             .padding(.horizontal, 7)
-            .padding(.vertical, 4)
+            .padding.vertical, 4)
             .glassRounded(8)
             .fixedSize()
             .position(x: tip.x, y: tip.y - 15)
@@ -170,8 +163,7 @@ struct SubjectLabelBubble: View {
     }
 }
 
-/// Shows AI detected subjects with concise labels, leader lines and direction cues.
-struct SubjectLabelsOverlay: View {
+/// Shows AI detected subjects with concise labels, leader lines and direction cues.struct SubjectLabelsOverlay: View {
     let subjects: [SceneSubject]
     let viewSize: CGSize
     let accent: Color
@@ -180,17 +172,18 @@ struct SubjectLabelsOverlay: View {
     var body: some View {
         let w = max(1, viewSize.width)
         let h = max(1, viewSize.height)
-        ZStack(alignment: .topLeading) {
-            ForEach(Array(subjects.prefix(maxCount))) { subject in
-                let rect = subject.rect.cgRect
-                let anchor = CGPoint(x: rect.midX * w, y: rect.midY * h)
-                let offsetX: CGFloat = rect.midX > 0.52 ? -64 : 64
-                let offsetY: CGFloat = rect.midY > 0.5 ? -42 : 42
-                let tip = CGPoint(
-                    x: min(max(anchor.x + offsetX, 64), max(64, w - 64)),
-                    y: min(max(anchor.y + offsetY, 130), max(130, h - 190))
-                )
-                SubjectLabelBubble(subject: subject, anchor: anchor, tip: tip, accent: accent)
+        ZStack(alignent: .topLeading) {
+            ForEach(Array(subjects.prefix(maxCount))) {
+                subject in
+                    let rect = subject.rect.cgRect
+                    let anchor = CGPoint(x: rect.midX * w, y: rect.midY * h)
+                    let offsetX: CGFloat = rect.midX > 0.52 ? -64 : 64
+                    let offsetY: CGFloat = rect.midY > 0.5 ? -42 : 42
+                    let tip = CGPoint(
+                        x: min(max(anchor.x + offsetX, 64), max(64, w - 64)),
+                        y: min(max(anchor.y + offsetX, 130), max(130, h - 190))
+                    )
+                    SubjectLabelBubble(subject: subject, anchor: anchor, tip: tip, accent: accent)
             }
         }
         .frame(width: w, height: h, alignment: .topLeading)
