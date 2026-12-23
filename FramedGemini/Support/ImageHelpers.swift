@@ -61,6 +61,24 @@ extension UIImage {
         return UIImage(cgImage: cropped, scale: 1, orientation: .up)
     }
 
+    /// Crops to a normalized top-left rect (0...1) in the upright image's pixel space.
+    func croppedToNormalizedRect(_ rect: CGRect) -> UIImage? {
+        guard let cg = cgImage else { return nil }
+        let w = CGFloat(cg.width)
+        let h = CGFloat(cg.height)
+        guard w > 0, h > 0 else { return nil }
+        let clamped = rect.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !clamped.isNull, clamped.width > 0.02, clamped.height > 0.02 else { return nil }
+        let pixel = CGRect(
+            x: clamped.minX * w,
+            y: clamped.minY * h,
+            width: clamped.width * w,
+            height: clamped.height * h
+        ).integral
+        guard let out = cg.cropping(to: pixel) else { return nil }
+        return UIImage(cgImage: out, scale: 1, orientation: .up)
+    }
+
     /// Downscaled copy that fits inside maxDimension.
     func scaledDown(maxDimension: CGFloat) -> UIImage {
         let longest = max(size.width, size.height)
