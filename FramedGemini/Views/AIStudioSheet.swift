@@ -148,3 +148,135 @@ struct AIStudioSheet: View {
         ""
     }
 }
+
+/// Note pill shown under AI results.
+struct AINotePill: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(Theme.sans(12, weight: .medium))
+            .foregroundStyle(Theme.creamInk.opacity(0.7))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.08))
+            .clipShape(Capsule())
+    }
+}
+
+/// Auto-grade view: analyzes scene and suggests recipe.
+struct AIGradeView: View {
+    @EnvironmentObject private var settings: SettingsStore
+
+    let image: UIImage
+    let edit: EditSettings
+    let onApplyRecipe: (AIRecipe) -> Void
+    let onApplyCrop: (CGRect) -> Void
+
+    @State private var analysis: AISceneAnalysis?
+    @State private var note: String?
+    @State private var usedOffline = false
+    @State private var isLoading = false
+    @State private var appliedRecipe = false
+    @State private var appliedCrop = false
+
+    @State private var vibe = ""
+    @State private var promptResult: LookPromptResult?
+    @State private var promptNote: String?
+    @State private var promptLoading = false
+    @State private var appliedPrompt = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Auto Grade")
+                .font(Theme.serif(20, weight: .bold))
+                .foregroundStyle(Theme.creamInk)
+            if isLoading {
+                ProgressView()
+            } else {
+                Button("Analyze Scene") {
+                    runAnalysis()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.yellow)
+            }
+            if let analysis {
+                Text(analysis.summary)
+                    .font(Theme.sans(13, weight: .medium))
+                    .foregroundStyle(Theme.creamInk)
+                if let note {
+                    AINotePill(text: note)
+                }
+                Button("Apply Recipe") {
+                    onApplyRecipe(analysis.recipe)
+                    appliedRecipe = true
+                }
+                .buttonStyle(.bordered)
+                .disabled(appliedRecipe)
+                Button("Apply Crop") {
+                    onApplyCrop(analysis.smartCrop.cgRect)
+                    appliedCrop = true
+                }
+                .buttonStyle(.bordered)
+                .disabled(appliedCrop)
+            }
+            Divider().background(Color.white.opacity(0.1))
+            Text("Vibe Prompt")
+                .font(Theme.serif(16, weight: .bold))
+                .foregroundStyle(Theme.creamInk)
+            TextField("Describe a look...", text: $vibe)
+                .textFieldStyle(.roundedBorder)
+            if promptLoading {
+                ProgressView()
+            } else {
+                Button("Generate Look") {
+                    runPrompt()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.yellow)
+            }
+            if let promptResult {
+                Text(promptResult.explanation)
+                    .font(Theme.sans(13, weight: .medium))
+                    .foregroundStyle(Theme.creamInk)
+                if let promptNote {
+                    AINotePill(text: promptNote)
+                }
+                Button("Apply Prompt Recipe") {
+                    onApplyRecipe(promptResult.recipe)
+                    appliedPrompt = true
+                }
+                .buttonStyle(.bordered)
+                .disabled(appliedPrompt)
+            }
+        }
+        .padding(18)
+    }
+
+    private func runAnalysis() {
+        isLoading = true
+        let config = AIConfig(settings: settings)
+        Task {
+            let outcome = await AIService.analyzeScene(image: image, config: config)
+            await MainActor.run {
+                analysis = outcome.value
+                usedOffline = outcome.usedOffline
+                note = outcome.note
+                isLoading = false
+            }
+        }
+    }
+
+    private func runPrompt() {
+        guard !vibe.isEmpty else { return }
+        promptLoading = true
+        let config = AIConfig(settings: settings)
+        Task {
+            let outcome = await AIService.lookPrompt(text: vibe, image: image, config: config)
+            await MainActor.run {
+                promptResult = outcome.value
+                promptNote = outcome.note
+                promptLoading = false
+            }
+        }
+    }
+}
