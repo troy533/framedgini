@@ -75,6 +75,8 @@ struct ReticleOverlay: View {
     static let targetSide: CGFloat = 88
     /// Extra edge tolerance for the center + to count as inside the box.
     static let hitTolerance: CGFloat = 10
+    /// Radius around the target box center that counts as aligned with the box.
+    static let lockRadius: CGFloat = targetSide / 2 + hitTolerance
 
     private var side: CGFloat { Self.targetSide }
 
@@ -107,28 +109,29 @@ struct ReticleOverlay: View {
     }
 
     /// Fixed target layer: box, center dot, dwell ring and status chip. No gesture, no offset.
-    /// The yellow locked styling and LOCKED label show only while `inside` is true.
+    /// The yellow box stays visible for the whole analysis session until lock or cancel.
+    /// The LOCKED label shows only while `inside` is true.
     private func fixedTargetLayer(targetPoint: CGPoint, labelPoint: CGPoint, canvasSize: CGSize) -> some View {
         ZStack(alignment: .topLeading) {
             Circle()
-                .fill((inside ? accent : Color.white).opacity(0.10))
+                .fill(accent.opacity(inside ? 0.16 : 0.10))
                 .frame(width: side + 26, height: side + 26)
                 .position(targetPoint)
 
             Circle()
-                .stroke(inside ? accent : Color.white.opacity(0.45), lineWidth: inside ? 2.6 : 1.4)
+                .stroke(accent.opacity(inside ? 1 : 0.6), lineWidth: inside ? 2.6 : 1.4)
                 .frame(width: side * 0.62, height: side * 0.62)
                 .position(targetPoint)
 
             ReticleCorners()
-                .stroke(inside ? accent : Color.white, style: StrokeStyle(lineWidth: 3.2, lineCap: .round, lineJoin: .round))
+                .stroke(accent, style: StrokeStyle(lineWidth: inside ? 3.6 : 3.2, lineCap: .round, lineJoin: .round))
                 .frame(width: side, height: side)
                 .position(targetPoint)
                 .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
 
             Circle()
-                .fill(inside ? accent : Color.white)
-                .frame(width: 10, height: 10)
+                .fill(accent)
+                .frame(width: inside ? 12 : 10, height: inside ? 12 : 10)
                 .position(targetPoint)
                 .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
 
