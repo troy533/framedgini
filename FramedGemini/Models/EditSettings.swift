@@ -3,6 +3,7 @@ import Foundation
 // MARK: - Film look
 
 enum FilmLook: String, CaseIterable, Identifiable, Hashable, Codable {
+    case original
     case honey
     case sienna
     case archive
@@ -16,6 +17,7 @@ enum FilmLook: String, CaseIterable, Identifiable, Hashable, Codable {
 
     var name: String {
         switch self {
+        case .original: return "Original"
         case .honey: return "Honey"
         case .sienna: return "Sienna"
         case .archive: return "Archive"
@@ -29,6 +31,7 @@ enum FilmLook: String, CaseIterable, Identifiable, Hashable, Codable {
 
     var tagline: String {
         switch self {
+        case .original: return "Plain photo. No film look."
         case .honey: return "Warm golden highlights with soft shadows."
         case .sienna: return "Sun-baked reds and earthy film contrast."
         case .archive: return "Faded vintage print with lifted blacks."
@@ -85,7 +88,7 @@ struct PhotoAdjustments: Hashable {
 // MARK: - Film effects
 
 struct FilmEffects: Hashable {
-    var grain: Double = 0.24
+    var grain: Double = 0
     var lightLeak: Double = 0
     var halation: Double = 0
     var dust: Double = 0
@@ -135,11 +138,11 @@ enum FrameStyle: String, CaseIterable, Identifiable, Hashable, Codable {
 // MARK: - Full edit state
 
 struct EditSettings: Hashable {
-    var look: FilmLook = .honey
+    var look: FilmLook = .original
     var adjustments = PhotoAdjustments()
     var effects = FilmEffects()
     var frameStyle: FrameStyle = .white
-    var frameThickness: Double = 0.45
+    var frameThickness: Double = 0
     var dateStamp: Bool = false
     var date: Date = Date()
 }
