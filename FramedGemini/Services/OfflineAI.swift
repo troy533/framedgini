@@ -232,6 +232,10 @@ enum OfflineAI {
         var frame = "white"
 
         switch look {
+        case .original:
+            adj = AIAdjustments()
+            eff = AIEffects()
+            frame = "white"
         case .honey:
             adj = AIAdjustments(exposure: 0.02, contrast: 0.08, highlights: -0.08, shadows: 0.08, warmth: 0.12, vibrance: 0.08, clarity: 0.06, vignette: 0.06)
             eff = AIEffects(grain: 0.22, lightLeak: 0.05, halation: 0.1, dust: 0.02)
