@@ -52,7 +52,7 @@ struct LooksPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Film Looks")
+                Text("Looks")
                     .font(Theme.serif(17, weight: .bold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -104,7 +104,7 @@ struct LooksPanel: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(look.name) film look")
+                        .accessibilityLabel("\(look.name) look")
                         .accessibilityAddTraits(edit.look == look ? .isSelected : [])
                     }
                 }
