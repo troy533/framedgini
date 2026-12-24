@@ -214,11 +214,7 @@ struct TargetBoxOverlay: View {
                     .shadow(color: .black.opacity(0.45), radius: 5, y: 1)
                     .allowsHitTesting(false)
 
-                Color.clear
-                    .frame(width: pixel.width, height: pixel.height)
-                    .contentShape(Rectangle())
-                    .position(x: pixel.midX, y: pixel.midY)
-                    .gesture(moveGesture(size: canvas))
+                // Target box is fixed at the detected subject; only corner handles resize it.
 
                 cornerHandle(.topLeft, at: CGPoint(x: pixel.minX, y: pixel.minY), size: canvas)
                 cornerHandle(.topRight, at: CGPoint(x: pixel.maxX, y: pixel.minY), size: canvas)
