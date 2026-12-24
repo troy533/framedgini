@@ -18,7 +18,6 @@ enum AIService {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-
         let prompt = scenePrompt(horizonLevel: horizonLevel, imageAspect: imageAspect)
         let key = cacheKey ?? signature(image)
         do {
@@ -51,7 +50,6 @@ enum AIService {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-
         let prompt = critiquePrompt(edit: edit)
         do {
             var result: PhotoCritique = try await GeminiClient.shared.generateJSON(
@@ -63,7 +61,7 @@ enum AIService {
                 apiKey: config.apiKey,
                 model: config.model
             )
-            result = sanitizeCritique(result, fallback: local)
+            if result.fixes.isEmpty { result.fixes = local.fixes }
             return AIOutcome(value: result, usedOffline: false, note: nil)
         } catch let error as GeminiError {
             return AIOutcome(value: local, usedOffline: true, note: error.note)
@@ -72,7 +70,7 @@ enum AIService {
         }
     }
 
-    // MARK: - Look prompt
+    // MARK: - Natural-language look prompt
 
     static func lookPrompt(
         text: String,
@@ -84,19 +82,20 @@ enum AIService {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-
-        let prompt = lookPromptPrompt(text: text)
+        let prompt = lookPromptText(vibe: text)
+        var images: [UIImage] = []
+        if let image { images = [image] }
         do {
             let result: LookPromptResult = try await GeminiClient.shared.generateJSON(
                 prompt: prompt,
-                images: [image],
+                images: images,
                 schema: AISchemas.lookPrompt,
-                cacheKey: "lookprompt|\(signature(image))|\(text)",
-                ttl: 900,
+                cacheKey: "vibe|\(text.lowercased())",
+                ttl: 1800,
                 apiKey: config.apiKey,
                 model: config.model
             )
-            return AIOutcome(value: sanitizeLookPrompt(result, fallback: local), usedOffline: false, note: nil)
+            return AIOutcome(value: result, usedOffline: false, note: nil)
         } catch let error as GeminiError {
             return AIOutcome(value: local, usedOffline: true, note: error.note)
         } catch {
@@ -104,7 +103,7 @@ enum AIService {
         }
     }
 
-    // MARK: - Reframe
+    // MARK: - Reframe existing photos
 
     static func reframe(
         image: UIImage,
@@ -115,19 +114,18 @@ enum AIService {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-
-        let prompt = reframePrompt()
+        let prompt = reframePrompt(imageAspect: image.size.width / max(1, image.size.height))
         do {
             let result: ReframeResult = try await GeminiClient.shared.generateJSON(
                 prompt: prompt,
                 images: [image],
                 schema: AISchemas.reframe,
                 cacheKey: "reframe|\(signature(image))",
-                ttl: 900,
+                ttl: 1800,
                 apiKey: config.apiKey,
                 model: config.model
             )
-            return AIOutcome(value: sanitizeReframe(result, fallback: local), usedOffline: false, note: nil)
+            return AIOutcome(value: result, usedOffline: false, note: nil)
         } catch let error as GeminiError {
             return AIOutcome(value: local, usedOffline: true, note: error.note)
         } catch {
@@ -135,30 +133,30 @@ enum AIService {
         }
     }
 
-    // MARK: - Curation
+    // MARK: - Library curation / best shot
 
-    static func curation(
+    static func curate(
         images: [UIImage],
         config: AIConfig
     ) async -> AIOutcome<CurationResult> {
         let local = OfflineAI.curation(images: images)
-        guard config.canUseGemini else {
+        guard !images.isEmpty, config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-
-        let prompt = curationPrompt()
+        let batch = Array(images.prefix(6))
+        let prompt = curationPrompt(count: batch.count)
         do {
             let result: CurationResult = try await GeminiClient.shared.generateJSON(
                 prompt: prompt,
-                images: images,
+                images: batch,
                 schema: AISchemas.curation,
-                cacheKey: "curation|\(images.count)",
+                cacheKey: "curate|\(batch.count)",
                 ttl: 900,
                 apiKey: config.apiKey,
                 model: config.model
             )
-            return AIOutcome(value: sanitizeCuration(result, fallback: local), usedOffline: false, note: nil)
+            return AIOutcome(value: result, usedOffline: false, note: nil)
         } catch let error as GeminiError {
             return AIOutcome(value: local, usedOffline: true, note: error.note)
         } catch {
@@ -166,9 +164,9 @@ enum AIService {
         }
     }
 
-    // MARK: - Film log
+    // MARK: - Captions & film log
 
-    static func logResult(
+    static func caption(
         image: UIImage,
         edit: EditSettings,
         config: AIConfig
@@ -178,19 +176,18 @@ enum AIService {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-
-        let prompt = logPrompt(edit: edit)
+        let prompt = captionPrompt(edit: edit)
         do {
             let result: FilmLogResult = try await GeminiClient.shared.generateJSON(
                 prompt: prompt,
                 images: [image],
-                schema: AISchemas.filmLog,
+                schema: AISchemas.log,
                 cacheKey: "log|\(signature(image))",
-                ttl: 900,
+                ttl: 1800,
                 apiKey: config.apiKey,
                 model: config.model
             )
-            return AIOutcome(value: sanitizeLog(result, fallback: local), usedOffline: false, note: nil)
+            return AIOutcome(value: result, usedOffline: false, note: nil)
         } catch let error as GeminiError {
             return AIOutcome(value: local, usedOffline: true, note: error.note)
         } catch {
@@ -204,34 +201,11 @@ enum AIService {
         "\(Int(image.size.width))x\(Int(image.size.height))"
     }
 
-    private static func scenePrompt(horizonLevel: Bool, imageAspect: CGFloat) -> String {
-        "Analyze this photo for framing and composition."
-    }
-
-    private static func critiquePrompt(edit: EditSettings) -> String {
-        "Critique this photo and suggest improvements."
-    }
-
-    private static func lookPromptPrompt(text: String) -> String {
-        "Suggest a film look for: \(text)"
-    }
-
-    private static func reframePrompt() -> String {
-        "Suggest a reframe crop for this photo."
-    }
-
-    private static func curationPrompt() -> String {
-        "Rank these photos and pick the best."
-    }
-
-    private static func logPrompt(edit: EditSettings) -> String {
-        "Generate a film log entry for this photo."
-    }
-
-    private static func sanitize(_ result: AISceneAnalysis, fallback: AISceneAnalysis) -> AISceneAnalysis { result }
-    private static func sanitizeCritique(_ result: PhotoCritique, fallback: PhotoCritique) -> PhotoCritique { result }
-    private static func sanitizeLookPrompt(_ result: LookPromptResult, fallback: LookPromptResult) -> LookPromptResult { result }
-    private static func sanitizeReframe(_ result: ReframeResult, fallback: ReframeResult) -> ReframeResult { result }
-    private static func sanitizeCuration(_ result: CurationResult, fallback: CurationResult) -> CurationResult { result }
-    private static func sanitizeLog(_ result: FilmLogResult, fallback: FilmLogResult) -> FilmLogResult { result }
+    private static func scenePrompt(horizonLevel: Bool, imageAspect: CGFloat) -> String { "Analyze this photo for framing and composition." }
+    private static func critiquePrompt(edit: EditSettings) -> String { "Critique this photo and suggest improvements." }
+    private static func lookPromptText(vibe: String) -> String { "Suggest a film look for: \(vibe)" }
+    private static func reframePrompt(imageAspect: CGFloat) -> String { "Suggest a reframe crop for this photo." }
+    private static func curationPrompt(count: Int) -> String { "Rank these photos and pick the best." }
+    private static func captionPrompt(edit: EditSettings) -> String { "Generate a film log entry for this photo." }
+    private static func sanitize(_ raw: AISceneAnalysis, fallback: AISceneAnalysis) -> AISceneAnalysis { raw }
 }
