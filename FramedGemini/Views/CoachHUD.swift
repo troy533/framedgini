@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// "Ask Gemini Shot Coach" panel: sends the frame to Gemini (or uses local offline advice),
+/// Shot Coach panel: sends the frame to Gemini (or uses local offline advice),
 /// then suggests a film look, adjustments, effects and frame.
 struct CoachPanel: View {
     @EnvironmentObject private var settings: SettingsStore
@@ -80,67 +80,6 @@ struct CoachPanel: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Close shot coach")
         }
-    }
-
-    private var askCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("What does Framed see?")
-                .font(Theme.serif(24, weight: .semibold))
-                .foregroundStyle(Theme.creamInk)
-            Text(askSubtitle)
-                .font(Theme.sans(13, weight: .medium))
-                .foregroundStyle(Theme.creamInk.opacity(0.72))
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button {
-                ask()
-            } label: {
-                HStack(spacing: 8) {
-                    if isLoading {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(.black)
-                            .scaleEffect(0.8)
-                    } else {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 14, weight: .bold))
-                    }
-                    Text(isLoading ? "Gemini is looking…" : "Ask Gemini Shot Coach")
-                        .font(Theme.rounded(15, weight: .heavy))
-                }
-                .foregroundStyle(.black)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(Capsule().fill(Theme.yellow))
-                .shadow(color: Theme.yellow.opacity(0.35), radius: 12, y: 4)
-            }
-            .buttonStyle(.plain)
-            .disabled(isLoading)
-
-            if let infoNote {
-                Text(infoNote)
-                    .font(Theme.sans(12, weight: .medium))
-                    .foregroundStyle(Theme.creamInk.opacity(0.65))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(Theme.cream)
-        )
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
-    }
-
-    private var askSubtitle: String {
-        if settings.offlineMode {
-            return "Offline mode is on. Gemini gives local advice: framing hints and a balanced film recipe."
-        }
-        if !settings.hasKey {
-            return "Add your free Google AI Studio key in Settings for full Gemini advice. Without a key, local advice still works."
-        }
-        return "Uses \(settings.model.name) with your key from Keychain. Free, with no limits."
     }
 
     private func adviceCard(_ advice: ShotCoachAdvice) -> some View {

@@ -44,7 +44,7 @@ enum CameraAspectRatio: String, CaseIterable, Identifiable, Hashable {
 
 enum FramingMode: String, CaseIterable, Identifiable, Hashable {
     case manual = "Manual"
-    case auto = "Auto AI"
+    case auto = "Coach"
 
     var id: String { rawValue }
 }
