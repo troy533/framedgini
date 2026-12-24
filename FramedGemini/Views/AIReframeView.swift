@@ -34,9 +34,6 @@ struct AIReframeView: View {
                     .tint(Theme.yellow)
                 }
                 if let result {
-                    Text(result.suggestion)
-                        .font(Theme.sans(13, weight: .medium))
-                        .foregroundStyle(Theme.creamInk)
                     ForEach(result.options, id: \.title) { option in
                         Button(option.title) {
                             onApplyCrop(option.crop)
