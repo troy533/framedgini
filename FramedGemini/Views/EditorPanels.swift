@@ -65,7 +65,7 @@ struct LooksPanel: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    ForEach(FilmLook.allCases) { look in
+                    ForEach([FilmLook.original, .cine, .honey, .sienna, .arc], id: \.self) { look in
                         Button {
                             withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
                                 edit.look = look
@@ -127,31 +127,32 @@ struct AdjustPanel: View {
                     .font(Theme.serif(17, weight: .bold))
                     .foregroundStyle(.white)
                 Spacer()
-                Button("Reset") {
-                    withAnimation(animationsSpring) {
-                        adjustments = PhotoAdjustments()
-                    }
+                Button {
+                    adjustments = PhotoAdjustments()
+                } label: {
+                    Text("Reset")
+                        .font(Theme.rounded(12, weight: .bold))
+                        .foregroundStyle(Theme.yellow)
                 }
-                .font(Theme.rounded(11, weight: .bold))
-                .foregroundStyle(Theme.yellow)
                 .buttonStyle(.plain)
+                .accessibilityLabel("Reset all adjustments")
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 4)
 
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 2) {
-                    SliderRow(title: "Exposure", value: $adjustments.exposure)
-                    SliderRow(title: "Contrast", value: $adjustments.contrast)
-                    SliderRow(title: "Highlights", value: $adjustments.highlights)
-                    SliderRow(title: "Shadows", value: $adjustments.shadows)
-                    SliderRow(title: "Warmth", value: $adjustments.warmth)
-                    SliderRow(title: "Tint", value: $adjustments.tint)
-                    SliderRow(title: "Vibrance", value: $adjustments.vibrance)
-                    SliderRow(title: "Clarity", value: $adjustments.clarity)
-                    SliderRow(title: "Vignette", value: $adjustments.vignette)
+            ScrollView {
+                VStack(spacing: 8) {
+                    SliderRow(title: "Exposure", value: $adjustments.exposure, range: -1..1)
+                    SliderRow(title: "Contrast", value: $adjustments.contrast, range: -1..1)
+                    SliderRow(title: "Highlights", value: $adjustments.highlights, range: -1..1)
+                    SliderRow(title: "Shadows", value: $adjustments.shadows, range: -1..1)
+                    SliderRow(title: "Warmth", value: $adjustments.warmth, range: -1..1)
+                    SliderRow(title: "Tint", value: $adjustments.tint, range: -1..1)
+                    SliderRow(title: "Vibrance", value: $adjustments.vibrance, range: -1..1)
+                    SliderRow(title: "Clarity", value: $adjustments.clarity, range: -1..1)
+                    SliderRow(title: "Vignette", value: $adjustments.vignette, range: -1..1)
                 }
-                .padding(.bottom, 8)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 4)
             }
         }
     }
@@ -160,35 +161,36 @@ struct AdjustPanel: View {
 // MARK: - Effects
 
 struct EffectsPanel: View {
-    @Binding var effects: FilmEffects
+    @Interactive var edit: EditSettings
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Film Effects")
+                Text("Effects")
                     .font(Theme.serif(17, weight: .bold))
                     .foregroundStyle(.white)
                 Spacer()
-                Button("Reset") {
-                    withAnimation(animationsSpring) {
-                        effects = FilmEffects()
-                    }
+                Button {
+                    edit.effects = FilmEffects()
+                } label: {
+                    Text("Reset")
+                        .font(Theme.rounded(12, weight: .bold))
+                        .foregroundStyle(Theme.yellow)
                 }
-                .font(Theme.rounded(11, weight: .bold))
-                .foregroundStyle(Theme.yellow)
                 .buttonStyle(.plain)
+                .accessibilityLabel("Reset all effects")
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 4)
 
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 4) {
-                    SliderRow(title: "Organic Grain", value: $effects.grain, range: 0...1, percent: true)
-                    SliderRow(title: "Light Leaks", value: $effects.lightLeak, range: 0...1, percent: true)
-                    SliderRow(title: "Halation / Bloom", value: $effects.halation, range: 0...1, percent: true)
-                    SliderRow(title: "Dust & Scratches", value: $effects.dust, range: 0...1, percent: true)
+            ScrollView {
+                VStack(spacing: 8) {
+                    SliderRow(title: "Grain", value: $edit.effects.grain, range: 0...1, percent: true)
+                    SliderRow(title: "Light leak", value: $edit.effects.lightLeak, range: 0...1, percent: true)
+                    SliderRow(title: "Halation", value: $edit.effects.halation, range: 0...1, percent: true)
+                    SliderRow(title: "Dust", value: $edit.effects.dust, range: 0...1, percent: true)
                 }
-                .padding(.bottom, 8)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 4)
             }
         }
     }
@@ -200,48 +202,43 @@ struct FramesPanel: View {
     @Binding var edit: EditSettings
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(spacing: 0) {
             HStack {
                 Text("Frames")
                     .font(Theme.serif(17, weight: .bold))
                     .foregroundStyle(.white)
                 Spacer()
-                HStack(spacing: 6) {
-                    Text("Date stamp")
-                        .font(Theme.sans(12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                    Toggle("", isOn: $edit.dateStamp)
-                        .labelsHidden()
-                        .tint(Theme.yellow)
-                        .scaleEffect(0.85)
+                Button {
+                    edit.frameStyle = .filmStrip
+                    edit.frameThickness = 0.075
+                } label: {
+                    Text("Preset")
+                        .font(Theme.rounded(12, weight: .bold))
+                        .foregroundStyle(Theme.yellow)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reset frame")
             }
             .padding(.horizontal, 18)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    ForEach(FrameStyle.allCases) { style in
+                    ForEach(FrameStyle.allCases, id: \.self) { style in
                         Button {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                edit.frameStyle = style
-                            }
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            edit.frameStyle = style
                         } label: {
-                            VStack(spacing: 5) {
-                                FrameSwatch(style: style)
-                                    .frame(width: 56, height: 56)
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(
-                                                edit.frameStyle == style ? Theme.yellow : Color.white.opacity(0.15),
-                                                lineWidth: edit.frameStyle == style ? 2.5 : 1
-                                            )
-                                    }
-                                Text(style.name)
-                                    .font(Theme.rounded(10, weight: edit.frameStyle == style ? .heavy : .semibold))
-                                    .foregroundStyle(edit.frameStyle == style ? Theme.yellow : Color.white.opacity(0.7))
-                                    .lineLimit(1)
-                            }
+                            FrameSwatch(style: style)
+                                .overlay(alignment.bottom) {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(edit.frameStyle == style ? Theme.yellow.opacity(0.85) : Color.black.opacity(0.45))
+                                        .frame(width: 6, height: 6)
+                                }
+                            Text(style.name)
+                                .font(Theme.rounded(10, weight: edit.frameStyle == style ? .bold : .medium))
+                                .foregroundStyle(edit.frameStyle == style ? Theme.yellow : Color.white.opacity(0.65))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(width: 78)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(style.name) frame")
@@ -249,60 +246,35 @@ struct FramesPanel: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
             }
+        }
 
-            SliderRow(title: "Frame thickness", value: $edit.frameThickness, range: 0...1, percent: true)
-                .padding(.top, 2)
+        SliderRow(title: "Thickness", value: $edit.frameThickness, range: 0...0.15, percent: true)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 4)
+
+        ToggleRow(title: "Date stamp", value: $edit.dateStamp)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
         }
     }
 }
 
-struct FrameSwatch: View {
-    let style: FrameStyle
+struct ToggleRow: View {
+    let title: String
+    @Interactive var value: Bool
 
     var body: some View {
-        ZStack {
-            switch style {
-            case .white:
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(red: 0.985, green: 0.98, blue: 0.965))
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(LinearGradient(colors: [Theme.amber, Theme.studio], startPoint: .top, endPoint: .bottom))
-                    .padding(10)
-            case .cream:
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(red: 0.957, green: 0.925, blue: 0.855))
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(LinearGradient(colors: [Theme.amber.opacity(0.8), Theme.studio], startPoint: .top, endPoint: .bottom))
-                    .padding(10)
-            case .matteBlack:
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(red: 0.075, green: 0.075, blue: 0.08))
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(LinearGradient(colors: [Theme.amber.opacity(0.7), Theme.studioElevated], startPoint: .top, endPoint: .bottom))
-                    .padding(10)
-            case .filmStrip:
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(red: 0.055, green: 0.05, blue: 0.05))
-                VStack(spacing: 2) {
-                    HStack(spacing: 3) {
-                        ForEach(0..<5, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: 1).fill(Theme.cream.opacity(0.85)).frame(width: 5, height: 3)
-                        }
-                    }
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(LinearGradient(colors: [Theme.amber, Theme.studio], startPoint: .top, endPoint: .bottom))
-                        .frame(width: 34, height: 28)
-                    HStack(spacing: 3) {
-                        ForEach(0..<5, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: 1).fill(Theme.cream.opacity(0.85)).frame(width: 5, height: 3)
-                        }
-                    }
-                }
-            }
+        HStack {
+            Text(title)
+                .font(Theme.sans(12, weight: .medium)
+                .foregroundStyle(.white.opacity(0.85))
+            Spacer()
+            Toggle(isOn: $value)
+                .tint(Theme.yellow)
         }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 3)
     }
 }
-
-private let animationsSpring = Animation.spring(response: 0.28, dampingFraction: 0.85)
