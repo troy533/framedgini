@@ -113,8 +113,8 @@ final class FilmRenderer {
         if abs(adjustments.warmth) > 0.001 || abs(adjustments.tint) > 0.001 {
             let filter = CIFilter.temperatureAndTint()
             filter.inputImage = current
-            filter.neutral = CGPoint(x: 6500, y: 0)
-            filter.targetNeutral = CGPoint(x: 6500 + adjustments.warmth * 2200, y: adjustments.tint * 55)
+            filter.neutral = CIVector(x: 6500, y: 0)
+            filter.targetNeutral = CIVector(x: 6500 + adjustments.warmth * 2200, y: adjustments.tint * 55)
             if let out = filter.outputImage { current = out }
         }
         if abs(adjustments.vibrance) > 0.001 {
