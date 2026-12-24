@@ -1012,7 +1012,7 @@ struct CameraScreen: View {
             analysisStage = "Look for your subject"
         }
 
-        let immediateSnap = settings.snapToCenter
+        let immediateSnap = settings.immediateAnalysisSnap
         analysisTask = Task { @MainActor in
             var dwellStart: Date?
             var lastVisionUpdate = Date.distantPast
