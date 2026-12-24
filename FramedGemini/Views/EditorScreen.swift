@@ -449,7 +449,7 @@ struct EditorScreen: View {
 
     @MainActor
     private func renderPreview() async {
-        let source = baseImage.scaledDown(maxDimension: 820)
+        let source = baseImage.scaledDown(maxDimension: CGFloat(820))
         let settingsCopy = edit
         try? await Task.sleep(for: .milliseconds(70))
         if Task.isCancelled { return }
@@ -464,7 +464,7 @@ struct EditorScreen: View {
         var result: [FilmLook: UIImage] = [:]
         for look in [FilmLook.original, .cine, .honey, .sienna, .arc] {
             if Task.isCancelled { return }
-            result[look] = FilmRenderer.shared.thumbnail(image: source, look: look, maxDimension: 180)
+            result[look] = FilmRenderer.shared.thumbnail(image: source, look: look, maxDimension: CGFloat(180))
         }
         if Task.isCancelled { return }
         lookThumbnails = result
