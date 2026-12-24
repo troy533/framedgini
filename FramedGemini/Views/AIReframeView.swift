@@ -36,7 +36,7 @@ struct AIReframeView: View {
                 if let result {
                     ForEach(result.options, id: \.title) { option in
                         Button(option.title) {
-                            onApplyCrop(option.crop)
+                            onApplyCrop(option.crop.cgRect)
                         }
                         .buttonStyle(.bordered)
                     }
