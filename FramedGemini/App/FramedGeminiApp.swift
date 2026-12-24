@@ -18,6 +18,7 @@ struct FramedGeminiApp: App {
 
 struct RootView: View {
     @EnvironmentObject private var settings: SettingsStore
+    @AppStorage("framedgemini.hasOnboarded") private var hasOnboarded = false
 
     var body: some View {
         ZStack {
