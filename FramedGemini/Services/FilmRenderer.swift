@@ -87,7 +87,8 @@ final class FilmRenderer {
                     default:
                         break
                     }
-                    data.append(contentsOf: [ro, go, bo, 1.0].map { Float32($0) })
+                    var floats: [Float32] = [ro, go, bo, 1.0]
+                    data.append(contentsOf: floats.withUnsafeBytes { Array($0) })
                 }
             }
         }
