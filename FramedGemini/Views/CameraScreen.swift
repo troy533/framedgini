@@ -3,9 +3,10 @@ import PhotosUI
 import UIKit
 
 /// Main camera screen.
-/// Launch state is a clean viewfinder with no framing box. Tapping "Analysis" spawns a compact
-/// target reticle, runs Vision saliency + optional Gemini scene analysis, and as soon as the
-/// camera center stays inside the reticle (dwell + haptic) the UI expands into full framing mode.
+/// Launch state is a clean viewfinder with no framing box. Tapping "Analysis" spawns a fixed
+/// target layer, runs Vision saliency + optional Gemini scene analysis, and lets the user drag
+/// the movable "+" crosshair into the target. Once the "+" stays within 24pt of the target
+/// center (dwell + haptic) the UI expands into full framing mode.
 struct CameraScreen: View {
     @EnvironmentObject private var settings: SettingsStore
     @StateObject private var camera = CameraController()
@@ -46,6 +47,10 @@ struct CameraScreen: View {
     @State private var analysisStage = "Finding your subject…"
     @State private var analysisTask: Task<Void, Never>?
     @State private var analysisRequestTask: Task<Void, Never>?
+    @State private var reticleOffset: CGSize = .zero
+    @State private var dragStartOffset: CGSize = .zero
+    @State private var isDraggingPlus = false
+    @State private var analysisDistance: CGFloat = .greatestFiniteMagnitude
 
     private enum CameraSheet: Identifiable {
         case settings
@@ -75,11 +80,15 @@ struct CameraScreen: View {
     }
 
     private let safeBounds = CGRect(x: 0.045, y: 0.17, width: 0.91, height: 0.47)
+    private let reticleLockDistance: CGFloat = 24
+    private let reticleDwellDuration: TimeInterval = 0.35
 
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
-            cameraContent(size: size)
+            let topInset = geo.safeAreaInsets.top
+            cameraContent(size: size, topInset: topInset)
+                .ignoresSafeArea()
                 .onAppear {
                     viewAspect = size.width / max(1, size.height)
                     viewSize = size
@@ -89,7 +98,6 @@ struct CameraScreen: View {
                     viewSize = newSize
                 }
         }
-        .ignoresSafeArea()
         .sheet(item: $activeSheet) { sheet in
             sheetContent(sheet)
         }
@@ -156,7 +164,7 @@ struct CameraScreen: View {
     // MARK: - Main content
 
     @ViewBuilder
-    private func cameraContent(size: CGSize) -> some View {
+    private func cameraContent(size: CGSize, topInset: CGFloat) -> some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
@@ -195,7 +203,7 @@ struct CameraScreen: View {
             }
 
             VStack(spacing: 0) {
-                topHUD
+                topHUD(topClearance: topHUDClearance(for: topInset))
                 Spacer()
                 bottomHUD
             }
@@ -232,7 +240,7 @@ struct CameraScreen: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .glassCapsule()
-                    .padding(.top, 86)
+                    .padding(.top, topHUDClearance(for: topInset) + 96)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
@@ -249,13 +257,21 @@ struct CameraScreen: View {
             EmptyView()
         case .reticle:
             ReticleOverlay(
-                center: reticleCenter,
-                viewSize: size,
+                targetCenter: reticleCenter,
+                reticleOffset: reticleOffset,
                 progress: dwellProgress,
                 inside: reticleAligned,
-                subjectLabels: reticleLabels,
                 statusText: analysisStage,
-                accent: Theme.yellow
+                accent: Theme.yellow,
+                onDragChanged: { translation in
+                    updateReticleDrag(translation)
+                },
+                onDragEnded: { translation in
+                    endReticleDrag(translation)
+                },
+                onDistanceChanged: { distance in
+                    analysisDistance = distance
+                }
             )
             .ignoresSafeArea()
         case .expanded:
@@ -279,14 +295,14 @@ struct CameraScreen: View {
         }
     }
 
-    private var reticleLabels: [String] {
-        guard let analysis = sceneAnalysis else { return [] }
-        return Array(analysis.subjects.prefix(2).map { $0.label })
-    }
-
     // MARK: - Top HUD
 
-    private var topHUD: some View {
+    private func topHUDClearance(for safeTop: CGFloat) -> CGFloat {
+        let resolvedTop = safeTop > 0 ? safeTop : 44
+        return resolvedTop + 18
+    }
+
+    private func topHUD(topClearance: CGFloat) -> some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 roundButton(symbol: "xmark", label: "Close camera", action: closeCamera)
@@ -354,7 +370,7 @@ struct CameraScreen: View {
                 .glassCapsule()
             }
         }
-        .padding(.top, 6)
+        .padding(.top, topClearance)
     }
 
     private func roundButton(symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -531,12 +547,16 @@ struct CameraScreen: View {
 
     private var reticleGuidance: String {
         if reticleAligned { return "Hold steady — locking…" }
-        let dx = reticleCenter.x - 0.5
-        let dy = reticleCenter.y - 0.5
+        let w = max(1, viewSize.width)
+        let h = max(1, viewSize.height)
+        let plusX = w / 2 + reticleOffset.width
+        let plusY = h / 2 + reticleOffset.height
+        let dx = reticleCenter.x * w - plusX
+        let dy = reticleCenter.y * h - plusY
         if abs(dx) > abs(dy) {
-            return dx > 0 ? "Move your phone right" : "Move your phone left"
+            return dx > 0 ? "Drag the + right" : "Drag the + left"
         }
-        return dy > 0 ? "Move your phone down" : "Move your phone up"
+        return dy > 0 ? "Drag the + down" : "Drag the + up"
     }
 
     private var reticleHUD: some View {
@@ -552,7 +572,7 @@ struct CameraScreen: View {
             .padding(.vertical, 9)
             .glassCapsule()
 
-            Text(analysisNote ?? "Aim the centre crosshair into the target box. Hold still to lock and expand framing.")
+            Text(analysisNote ?? "Drag the + crosshair into the target box. Hold still for a moment to lock and expand framing.")
                 .font(Theme.sans(11, weight: .medium))
                 .foregroundStyle(.white.opacity(0.72))
                 .multilineTextAlignment(.center)
@@ -951,8 +971,7 @@ struct CameraScreen: View {
 
         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
             phase = .reticle
-            dwellProgress = 0
-            reticleAligned = false
+            resetReticleInteraction()
             sceneAnalysis = nil
             analysisNote = nil
             analysisUsedOffline = false
@@ -993,6 +1012,7 @@ struct CameraScreen: View {
             analysisStage = "Look for your subject"
         }
 
+        let immediateSnap = settings.snapToCenter
         analysisTask = Task { @MainActor in
             var dwellStart: Date?
             var lastVisionUpdate = Date.distantPast
@@ -1005,22 +1025,22 @@ struct CameraScreen: View {
                         updateReticleTarget(from: frame)
                     }
                 }
-                let w = max(1, viewSize.width)
-                let h = max(1, viewSize.height)
-                let dx = (reticleCenter.x - 0.5) * w
-                let dy = (reticleCenter.y - 0.5) * h
-                let inside = (dx * dx + dy * dy).squareRoot() < 46
+                let hasViewSize = viewSize.width > 1 && viewSize.height > 1
+                let inside = hasViewSize && analysisDistance <= reticleLockDistance
                 if inside != reticleAligned {
                     reticleAligned = inside
+                    if inside {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
                 }
                 if inside {
                     if dwellStart == nil {
                         dwellStart = now
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }
                     let elapsed = now.timeIntervalSince(dwellStart ?? now)
-                    dwellProgress = min(1, elapsed / 0.85)
-                    if elapsed >= 0.85 {
+                    let requiredDwell = immediateSnap ? 0 : reticleDwellDuration
+                    dwellProgress = requiredDwell <= 0 ? 1 : min(1, elapsed / requiredDwell)
+                    if requiredDwell <= 0 || elapsed >= requiredDwell {
                         lockAnalysis()
                         return
                     }
@@ -1061,6 +1081,48 @@ struct CameraScreen: View {
         )
     }
 
+    private func updateReticleDrag(_ translation: CGSize) {
+        if !isDraggingPlus {
+            isDraggingPlus = true
+            dragStartOffset = reticleOffset
+        }
+        let proposed = CGSize(
+            width: dragStartOffset.width + translation.width,
+            height: dragStartOffset.height + translation.height
+        )
+        reticleOffset = clampedReticleOffset(proposed)
+    }
+
+    private func endReticleDrag(_ translation: CGSize) {
+        let proposed = CGSize(
+            width: dragStartOffset.width + translation.width,
+            height: dragStartOffset.height + translation.height
+        )
+        reticleOffset = clampedReticleOffset(proposed)
+        dragStartOffset = reticleOffset
+        isDraggingPlus = false
+    }
+
+    private func clampedReticleOffset(_ offset: CGSize) -> CGSize {
+        let w = max(1, viewSize.width)
+        let h = max(1, viewSize.height)
+        let maxX = max(0, w * 0.42)
+        let maxY = max(0, h * 0.34)
+        return CGSize(
+            width: min(max(offset.width, -maxX), maxX),
+            height: min(max(offset.height, -maxY), maxY)
+        )
+    }
+
+    private func resetReticleInteraction() {
+        reticleOffset = .zero
+        dragStartOffset = .zero
+        isDraggingPlus = false
+        analysisDistance = .greatestFiniteMagnitude
+        dwellProgress = 0
+        reticleAligned = false
+    }
+
     private func lockAnalysis() {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         analysisTask?.cancel()
@@ -1077,6 +1139,7 @@ struct CameraScreen: View {
             framingRect = target
             phase = .expanded
             dwellProgress = 1
+            reticleOffset = .zero
         }
         if let analysis = sceneAnalysis {
             let zoom = OfflineAI.snapZoom(analysis.zoom)
@@ -1105,11 +1168,11 @@ struct CameraScreen: View {
         analysisTask = nil
         analysisRequestTask?.cancel()
         analysisRequestTask = nil
-        if phase == .reticle {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            resetReticleInteraction()
+            reticleCenter = CGPoint(x: 0.5, y: 0.41)
+            if phase == .reticle {
                 phase = .idle
-                dwellProgress = 0
-                reticleAligned = false
             }
         }
     }
