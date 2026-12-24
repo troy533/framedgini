@@ -48,7 +48,7 @@ struct CameraScreen: View {
     @State private var analysisTask: Task<Void, Never>?
     @State private var analysisRequestTask: Task<Void, Never>?
     @State private var targetReady = false
-    @State private var analysisDistance: CGFloat = .greatestFiniteMagnitude
+    @State private var analysisSessionID = UUID()
 
     private enum CameraSheet: Identifiable {
         case settings
@@ -78,7 +78,6 @@ struct CameraScreen: View {
     }
 
     private let safeBounds = CGRect(x: 0.045, y: 0.17, width: 0.91, height: 0.47)
-    private let reticleLockDistance: CGFloat = 24
     private let reticleDwellDuration: TimeInterval = 0.35
 
     var body: some View {
@@ -263,10 +262,7 @@ struct CameraScreen: View {
                 progress: dwellProgress,
                 inside: reticleAligned,
                 statusText: analysisStage,
-                accent: Theme.yellow,
-                onDistanceChanged: { distance in
-                    analysisDistance = distance
-                }
+                accent: Theme.yellow
             )
             .ignoresSafeArea()
         case .expanded:
@@ -966,6 +962,8 @@ struct CameraScreen: View {
         analysisRequestTask?.cancel()
         analysisRequestTask = nil
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let sessionID = UUID()
+        analysisSessionID = sessionID
 
         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
             phase = .reticle
@@ -993,15 +991,19 @@ struct CameraScreen: View {
                     cacheKey: seed
                 )
                 await MainActor.run {
-                    guard phase == .reticle || phase == .expanded else { return }
+                    guard analysisSessionID == sessionID, phase == .reticle || phase == .expanded else { return }
                     sceneAnalysis = outcome.value
                     analysisUsedOffline = outcome.usedOffline
                     analysisNote = outcome.note
                     previewLook = outcome.value.recipe.filmLook
                     analysisStage = outcome.value.primaryTip
+                    // Apply the detected anchor only once per session. A late Gemini or
+                    // Vision fallback result must not move the target or reset a lock.
+                    guard phase == .reticle, !targetReady else { return }
                     let center = outcome.value.smartCrop.cgRect
+                    let clamped = clampedReticleCenter(CGPoint(x: center.midX, y: center.midY))
                     withAnimation(.spring(response: 0.45, dampingFraction: 0.84)) {
-                        reticleCenter = clampedReticleCenter(CGPoint(x: center.midX, y: center.midY))
+                        reticleCenter = clamped
                         targetReady = true
                     }
                 }
@@ -1014,18 +1016,12 @@ struct CameraScreen: View {
         let immediateSnap = settings.immediateAnalysisSnap
         analysisTask = Task { @MainActor in
             var dwellStart: Date?
-            var lastVisionUpdate = Date.distantPast
             while !Task.isCancelled {
                 guard phase == .reticle else { break }
                 let now = Date()
-                if targetReady, now.timeIntervalSince(lastVisionUpdate) > 0.45 {
-                    lastVisionUpdate = now
-                    if let frame = camera.liveFrame {
-                        updateReticleTarget(from: frame)
-                    }
-                }
-                let hasViewSize = viewSize.width > 1 && viewSize.height > 1
-                let inside = targetReady && hasViewSize && analysisDistance <= reticleLockDistance
+                // The target stays fixed for this session. The lock state depends only on
+                // whether the fixed center + is inside the fixed yellow target box.
+                let inside = isCenterInsideTargetBox()
                 if inside != reticleAligned {
                     reticleAligned = inside
                     if inside {
@@ -1054,23 +1050,16 @@ struct CameraScreen: View {
         }
     }
 
-    private func updateReticleTarget(from frame: UIImage) {
-        var target: CGPoint?
-        if let subject = VisionFraming.suggestedRect(for: frame, aspectLock: false) {
-            target = CGPoint(x: subject.midX, y: subject.midY)
-        } else {
-            let signals = LocalVision.signals(for: frame)
-            if let salient = signals.saliency.first {
-                target = CGPoint(x: salient.midX, y: salient.midY)
-            } else if let face = signals.faces.first {
-                target = CGPoint(x: face.midX, y: face.midY)
-            }
-        }
-        guard let target else { return }
-        let clamped = clampedReticleCenter(target)
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
-            reticleCenter = clamped
-        }
+    /// True only when the fixed center + reticle sits inside the yellow target box bounds,
+    /// with a small tolerance so the lock does not flicker at the edge.
+    private func isCenterInsideTargetBox() -> Bool {
+        guard targetReady, viewSize.width > 1, viewSize.height > 1 else { return false }
+        let centerX = viewSize.width / 2
+        let centerY = viewSize.height / 2
+        let targetX = reticleCenter.x * viewSize.width
+        let targetY = reticleCenter.y * viewSize.height
+        let halfSide = ReticleOverlay.targetSide / 2 + ReticleOverlay.hitTolerance
+        return abs(centerX - targetX) <= halfSide && abs(centerY - targetY) <= halfSide
     }
 
     private func clampedReticleCenter(_ point: CGPoint) -> CGPoint {
@@ -1082,12 +1071,17 @@ struct CameraScreen: View {
 
     private func resetReticleInteraction() {
         targetReady = false
-        analysisDistance = .greatestFiniteMagnitude
         dwellProgress = 0
         reticleAligned = false
     }
 
     private func lockAnalysis() {
+        // Never expand unless the center + is still inside the target box.
+        guard isCenterInsideTargetBox() else {
+            reticleAligned = false
+            dwellProgress = 0
+            return
+        }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         analysisTask?.cancel()
         analysisTask = nil
@@ -1129,6 +1123,7 @@ struct CameraScreen: View {
     }
 
     private func cancelAnalysis() {
+        analysisSessionID = UUID()
         analysisTask?.cancel()
         analysisTask = nil
         analysisRequestTask?.cancel()

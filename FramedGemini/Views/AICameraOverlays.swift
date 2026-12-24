@@ -70,20 +70,20 @@ struct ReticleOverlay: View {
     let inside: Bool
     let statusText: String
     let accent: Color
-    let onDistanceChanged: (CGFloat) -> Void
 
-    private let side: CGFloat = 88
+    /// Size of the fixed target box in points.
+    static let targetSide: CGFloat = 88
+    /// Extra edge tolerance for the center + to count as inside the box.
+    static let hitTolerance: CGFloat = 10
+
+    private var side: CGFloat { Self.targetSide }
 
     var body: some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
             let h = max(1, geo.size.height)
-            let hasSize = geo.size.width > 1 && geo.size.height > 1
             let centerPoint = CGPoint(x: w / 2, y: h / 2)
             let targetPoint = CGPoint(x: targetCenter.x * w, y: targetCenter.y * h)
-            let dx = centerPoint.x - targetPoint.x
-            let dy = centerPoint.y - targetPoint.y
-            let distance = (dx * dx + dy * dy).squareRoot()
             let labelX = min(max(targetPoint.x, 110), max(110, w - 110))
             let labelY = min(targetPoint.y + side / 2 + 34, max(120, h - 190))
             let canvasSize = CGSize(width: w, height: h)
@@ -102,21 +102,12 @@ struct ReticleOverlay: View {
             }
             .frame(width: w, height: h, alignment: .topLeading)
             .coordinateSpace(.named("analysisSpace"))
-            .onAppear {
-                if hasSize {
-                    onDistanceChanged(distance)
-                }
-            }
-            .onChange(of: distance) { _, newDistance in
-                if hasSize {
-                    onDistanceChanged(newDistance)
-                }
-            }
         }
         .ignoresSafeArea()
     }
 
     /// Fixed target layer: box, center dot, dwell ring and status chip. No gesture, no offset.
+    /// The yellow locked styling and LOCKED label show only while `inside` is true.
     private func fixedTargetLayer(targetPoint: CGPoint, labelPoint: CGPoint, canvasSize: CGSize) -> some View {
         ZStack(alignment: .topLeading) {
             Circle()
