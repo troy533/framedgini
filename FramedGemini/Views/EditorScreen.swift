@@ -25,7 +25,6 @@ struct EditorScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
-                // Preview area with white frame
                 ZStack {
                     Color.gray.opacity(0.3)
                     Image(uiImage: shot.framedImage)
@@ -37,7 +36,6 @@ struct EditorScreen: View {
                 }
                 .frame(maxHeight: .infinity)
 
-                // Tabs
                 HStack(spacing: 0) {
                     ForEach(EditorTab.allCases, id: \.self) { tab in
                         Button {
@@ -54,7 +52,6 @@ struct EditorScreen: View {
                 }
                 .background(Color.black.opacity(0.8))
 
-                // Tab content
                 Group {
                     switch selectedTab {
                     case .looks:
@@ -70,7 +67,6 @@ struct EditorScreen: View {
                 .frame(height: 120)
                 .background(Color.black.opacity(0.9))
 
-                // Bottom action bar
                 HStack(spacing: 12) {
                     Button {
                         showDeleteConfirm = true
@@ -183,7 +179,6 @@ struct EditorScreen: View {
 
     private func save() {
         isSaving = true
-        // Save edited image
         showToast("Saved")
         isSaving = false
     }
@@ -193,6 +188,5 @@ struct EditorScreen: View {
     }
 
     private func dismiss() {
-        // Dismiss editor
     }
 }
