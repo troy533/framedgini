@@ -31,3 +31,38 @@ struct CoachHUD: View {
         .glass(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
+
+/// Coach panel for shot advice.
+struct CoachPanel: View {
+    let image: UIImage
+    let framingRect: CGRect
+    let viewAspect: CGFloat
+    let horizonLevel: Bool
+    let onApply: (ShotCoachAdvice) -> Void
+
+    @EnvironmentObject private var settings: SettingsStore
+    @State private var advice: ShotCoachAdvice?
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Text("Shot Coach")
+                .font(Theme.serif(20, weight: .bold))
+                .foregroundStyle(Theme.creamInk)
+            if let advice {
+                CoachHUD(advice: advice)
+                Button("Apply Suggestions") {
+                    onApply(advice)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.yellow)
+            } else {
+                Button("Get Advice") {
+                    advice = OfflineCoach.advice(for: image, framingRect: framingRect, horizonLevel: horizonLevel)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.yellow)
+            }
+        }
+        .padding(18)
+    }
+}
