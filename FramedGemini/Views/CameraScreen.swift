@@ -17,7 +17,7 @@ struct CameraScreen: View {
     var body: some View {
         ZStack {
             // Preview
-            CameraPreview(controller: controller)
+            CameraPreview(session: controller.captureSession)
                 .ignoresSafeArea()
 
             if showGrid {
