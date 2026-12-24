@@ -21,15 +21,7 @@ struct RootView: View {
     var body: some View {
         ZStack {
             Theme.studio.ignoresSafeArea()
-            if hasOnboarded {
-                CameraScreen()
-            } else {
-                OnboardingView {
-                    withAnimation(.easeInOut(duration: 0.35)) {
-                        hasOnboarded = true
-                    }
-                }
-            }
+            CameraScreen()
         }
         .preferredColorScheme(.dark)
     }
