@@ -115,6 +115,8 @@ final class FilmRenderer {
 
         var c: (Float, Float, Float) = (r, g, b)
         switch look {
+        case .original:
+            break
         case .honey:
             c = saturate(c, 1.06)
             c = gain(c, 1.07, 1.015, 0.90)
@@ -491,6 +493,10 @@ final class FilmRenderer {
     // MARK: - Frame + date stamp
 
     private func composeFrame(cgImage: CGImage, settings: EditSettings) -> UIImage {
+        // No border and no date stamp means a plain photo with no frame.
+        if settings.frameThickness <= 0.001 && !settings.dateStamp {
+            return UIImage(cgImage: cgImage, scale: 1, orientation: .up)
+        }
         let imageWidth = CGFloat(cgImage.width)
         let imageHeight = CGFloat(cgImage.height)
         let shortSide = min(imageWidth, imageHeight)
