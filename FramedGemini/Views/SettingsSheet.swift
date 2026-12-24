@@ -252,6 +252,14 @@ struct SettingsSheet: View {
                 subtitle: "The framing box clicks to the center when it is close.",
                 isOn: $settings.snapToCenter
             )
+            divider
+            settingRow(
+                icon: "bolt.fill",
+                tint: Theme.amber,
+                title: "Instant Analysis Lock",
+                subtitle: "Expand framing as soon as the + reaches the target. Off uses a short dwell.",
+                isOn: $settings.immediateAnalysisSnap
+            )
         }
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)

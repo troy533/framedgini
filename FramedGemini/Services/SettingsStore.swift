@@ -39,6 +39,9 @@ final class SettingsStore: ObservableObject {
     @Published var snapToCenter: Bool {
         didSet { defaults.set(snapToCenter, forKey: Keys.snapToCenter) }
     }
+    @Published var immediateAnalysisSnap: Bool {
+        didSet { defaults.set(immediateAnalysisSnap, forKey: Keys.immediateAnalysisSnap) }
+    }
     @Published var showReticle: Bool {
         didSet { defaults.set(showReticle, forKey: Keys.showReticle) }
     }
@@ -54,6 +57,7 @@ final class SettingsStore: ObservableObject {
         self.model = GeminiModel(rawValue: defaults.string(forKey: Keys.model) ?? "") ?? .flash
         self.offlineMode = defaults.object(forKey: Keys.offlineMode) as? Bool ?? false
         self.snapToCenter = defaults.object(forKey: Keys.snapToCenter) as? Bool ?? true
+        self.immediateAnalysisSnap = defaults.object(forKey: Keys.immediateAnalysisSnap) as? Bool ?? false
         self.showReticle = defaults.object(forKey: Keys.showReticle) as? Bool ?? true
         self.showGrid = defaults.object(forKey: Keys.showGrid) as? Bool ?? false
     }
@@ -74,6 +78,7 @@ final class SettingsStore: ObservableObject {
         static let model = "framedgemini.model"
         static let offlineMode = "framedgemini.offlineMode"
         static let snapToCenter = "framedgemini.snapToCenter"
+        static let immediateAnalysisSnap = "framedgemini.immediateAnalysisSnap"
         static let showReticle = "framedgemini.showReticle"
         static let showGrid = "framedgemini.showGrid"
     }
