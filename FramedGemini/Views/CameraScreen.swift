@@ -92,6 +92,9 @@ struct CameraScreen: View {
             }
 
             if camera.isAuthorized && !camera.permissionDenied {
+                RuleOfThirdsGrid()
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
                 phaseLayers(size: size, topInset: topInset)
             }
 
@@ -243,6 +246,13 @@ struct CameraScreen: View {
 
             VStack(spacing: 16) {
                 Spacer()
+                Text("\(camera.zoomLevel, specifier: "%.1f")x")
+                    .font(Theme.rounded(12, weight: .heavy))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .monospacedDigit()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .glassCapsule()
                 Text("Ready to shoot")
                     .font(Theme.rounded(13, weight: .heavy))
                     .foregroundStyle(Theme.emerald)
@@ -467,5 +477,30 @@ struct CameraScreen: View {
                 toast = nil
             }
         }
+    }
+}
+
+/// Subtle rule-of-thirds grid overlay for the live viewfinder.
+struct RuleOfThirdsGrid: View {
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            Path { path in
+                for i in 1...2 {
+                    let x = w * CGFloat(i) / 3.0
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: h))
+                }
+                for i in 1...2 {
+                    let y = h * CGFloat(i) / 3.0
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: w, y: y))
+                }
+            }
+            .stroke(Color.white.opacity(0.18), lineWidth: 0.6)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
