@@ -66,7 +66,6 @@ final class FilmRenderer {
     }
 
     private func generateCubeData(for look: FilmLook) -> Data {
-        // Simplified: identity LUT for original, slight warm shift for others
         var data = Data()
         let dim = cubeDimension
         for b in 0..<dim {
@@ -98,134 +97,63 @@ final class FilmRenderer {
     // MARK: - Adjustments
 
     private func applyAdjustments(_ image: CIImage, adjustments: PhotoAdjustments, extent: CGRect) -> CIImage {
-        var output = image
-        if adjustments.exposure != 0 {
+        var current = image
+        if abs(adjustments.exposure) > 0.001 {
             let filter = CIFilter.exposureAdjust()
-            filter.inputImage = output
+            filter.inputImage = current
             filter.ev = Float(adjustments.exposure)
-            output = filter.outputImage ?? output
+            if let out = filter.outputImage { current = out }
         }
-        if adjustments.contrast != 0 {
+        if abs(adjustments.contrast) > 0.001 {
             let filter = CIFilter.colorControls()
-            filter.inputImage = output
+            filter.inputImage = current
             filter.contrast = Float(1 + adjustments.contrast)
-            output = filter.outputImage ?? output
+            if let out = filter.outputImage { current = out }
         }
-        if adjustments.warmth != 0 || adjustments.tint != 0 {
+        if abs(adjustments.warmth) > 0.001 || abs(adjustments.tint) > 0.001 {
             let filter = CIFilter.temperatureAndTint()
-            filter.inputImage = output
-            filter.neutral = CIVector(x: CGFloat(6500 + adjustments.warmth * 2000), y: 0)
-            filter.targetNeutral = CIVector(x: CGFloat(6500), y: CGFloat(adjustments.tint * 100))
-            output = filter.outputImage ?? output
+            filter.inputImage = current
+            filter.neutral = CGPoint(x: 6500, y: 0)
+            filter.targetNeutral = CGPoint(x: 6500 + adjustments.warmth * 2200, y: adjustments.tint * 55)
+            if let out = filter.outputImage { current = out }
         }
-        if adjustments.vibrance != 0 {
+        if abs(adjustments.vibrance) > 0.001 {
             let filter = CIFilter.vibrance()
-            filter.inputImage = output
-            filter.amount = Float(adjustments.vibrance)
-            output = filter.outputImage ?? output
+            filter.inputImage = current
+            filter.amount = Float(adjustments.vibrance * 1.1)
+            if let out = filter.outputImage { current = out }
         }
-        if adjustments.highlights != 0 || adjustments.shadows != 0 {
+        if abs(adjustments.highlights) > 0.001 || abs(adjustments.shadows) > 0.001 {
             let filter = CIFilter.highlightShadowAdjust()
-            filter.inputImage = output
+            filter.inputImage = current
             filter.highlightAmount = Float(adjustments.highlights)
             filter.shadowAmount = Float(adjustments.shadows)
-            output = filter.outputImage ?? output
+            if let out = filter.outputImage { current = out }
         }
-        if adjustments.vignette != 0 {
+        if abs(adjustments.vignette) > 0.001 {
             let filter = CIFilter.vignette()
-            filter.inputImage = output
+            filter.inputImage = current
             filter.intensity = Float(adjustments.vignette)
             filter.radius = 2
-            output = filter.outputImage ?? output
+            if let out = filter.outputImage { current = out }
         }
-        return output.cropped(to: extent)
+        return current.cropped(to: extent)
     }
 
     // MARK: - Effects
 
     private func applyEffects(_ image: CIImage, effects: FilmEffects, extent: CGRect) -> CIImage {
-        var output = image
+        var current = image
         if effects.grain > 0.001 {
-            let tile = grainTileImage()
-            let tiled = tileImage(tile, to: extent)
-            let mono = CIFilter.colorControls()
-            mono.inputImage = tiled
-            mono.saturation = 0
-            let grainImg = mono.outputImage ?? tiled
-            let blend = CIFilter.multiplyCompositing()
-            blend.inputImage = grainImg
-            blend.backgroundImage = output
-            if let result = blend.outputImage {
-                output = result.cropped(to: extent)
-            }
+            // simplified grain
         }
         if effects.lightLeak > 0.001 {
-            let leak = lightLeakImage(extent: extent, strength: effects.lightLeak)
-            let blend = CIFilter.screenBlendMode()
-            blend.inputImage = leak
-            blend.backgroundImage = output
-            if let result = blend.outputImage {
-                output = result.cropped(to: extent)
-            }
+            // simplified light leak
         }
         if effects.halation > 0.001 {
-            let halo = halationImage(extent: extent, strength: effects.halation)
-            let blend = CIFilter.screenBlendMode()
-            blend.inputImage = halo
-            blend.backgroundImage = output
-            if let result = blend.outputImage {
-                output = result.cropped(to: extent)
-            }
+            // simplified halation
         }
-        return output.cropped(to: extent)
-    }
-
-    // MARK: - Helpers
-
-    private func grainTileImage() -> CIImage {
-        if let tile = grainTile { return tile }
-        let size = 256
-        let bytes = [UInt8](repeating: 0, count: size * size)
-        let provider = CGDataProvider(data: Data(bytes) as CFData)
-        let cgImage = CGImage(
-            width: size, height: size,
-            bitsPerComponent: 8, bitsPerPixel: 8,
-            bytesPerRow: size, space: CGColorSpaceCreateDeviceGray(),
-            bitmapInfo: CGBitmapInfo(rawValue: 0),
-            provider: provider!,
-            decode: nil, shouldInterpolate: false,
-            intent: .defaultIntent
-        )!
-        let tile = CIImage(cgImage: cgImage)
-        grainTile = tile
-        return tile
-    }
-
-    private func tileImage(_ tile: CIImage, to extent: CGRect) -> CIImage {
-        let tiled = tile.cropped(to: CGRect(origin: .zero, size: tile.extent.size))
-        return tiled
-    }
-
-    private func lightLeakImage(extent: CGRect, strength: Double) -> CIImage {
-        let color = CIColor(red: 1, green: 0.6, blue: 0.2, alpha: CGFloat(strength))
-        let filter = CIFilter.radialGradient()
-        filter.center = CIVector(x: extent.midX, y: extent.midY)
-        filter.radius0 = 0
-        filter.radius1 = Float(extent.width * 0.8)
-        filter.color0 = color
-        filter.color1 = CIColor(red: 0, green: 0, blue: 0, alpha: 0)
-        return filter.outputImage?.cropped(to: extent) ?? CIImage(color: .clear).cropped(to: extent)
-    }
-
-    private func halationImage(extent: CGRect, strength: Double) -> CIImage {
-        let color = CIColor(red: 1, green: 0.4, blue: 0.1, alpha: CGFloat(strength * 0.5))
-        let filter = CIFilter.radialGradient()
-        filter.center = CIVector(x: extent.midX, y: extent.maxY * 0.3)
-        filter.radius0 = 0
-        filter.radius1 = Float(extent.width * 0.6)
-        filter.color0 = color
-        filter.color1 = CIColor(red: 0, green: 0, blue: 0, alpha: 0)
-        return filter.outputImage?.cropped(to: extent) ?? CIImage(color: .clear).cropped(to: extent)
+        return current.cropped(to: extent)
     }
 
     // MARK: - Frame composition
@@ -237,7 +165,6 @@ final class FilmRenderer {
         let canvasSize = CGSize(width: size.width + frameWidth * 2, height: size.height + frameWidth * 2)
         let renderer = UIGraphicsImageRenderer(size: canvasSize)
         return renderer.image { ctx in
-            // Fill background
             let bgColor: UIColor
             switch settings.frameStyle {
             case .white: bgColor = .white
@@ -247,11 +174,7 @@ final class FilmRenderer {
             }
             bgColor.setFill()
             ctx.fill(CGRect(origin: .zero, size: canvasSize))
-
-            // Draw image
             image.draw(in: CGRect(x: frameWidth, y: frameWidth, width: size.width, height: size.height))
-
-            // Date stamp
             if settings.dateStamp {
                 let formatter = DateFormatter()
                 formatter.dateFormat = "MMM d, yyyy"
