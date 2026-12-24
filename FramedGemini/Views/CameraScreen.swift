@@ -3,10 +3,10 @@ import PhotosUI
 import UIKit
 
 /// Main camera screen.
-/// Launch state is a clean viewfinder with no framing box. Tapping "Analysis" spawns a fixed
-/// target layer, runs Vision saliency + optional Gemini scene analysis, and lets the user drag
-/// the movable "+" crosshair into the target. Once the "+" stays within 24pt of the target
-/// center (dwell + haptic) the UI expands into full framing mode.
+/// Launch state is a clean viewfinder with a fixed center "+" aim reticle and no framing box.
+/// Tapping "Analysis" runs Gemini scene analysis (with on-device Vision fallback), then shows
+/// a fixed target box + dot at the best composition spot. When the user aims the fixed center
+/// "+" onto the target dot (dwell + haptic), the UI smoothly expands into the framed shot state.
 struct CameraScreen: View {
     @EnvironmentObject private var settings: SettingsStore
     @StateObject private var camera = CameraController()
@@ -47,9 +47,7 @@ struct CameraScreen: View {
     @State private var analysisStage = "Finding your subject…"
     @State private var analysisTask: Task<Void, Never>?
     @State private var analysisRequestTask: Task<Void, Never>?
-    @State private var reticleOffset: CGSize = .zero
-    @State private var dragStartOffset: CGSize = .zero
-    @State private var isDraggingPlus = false
+    @State private var targetReady = false
     @State private var analysisDistance: CGFloat = .greatestFiniteMagnitude
 
     private enum CameraSheet: Identifiable {
@@ -254,21 +252,18 @@ struct CameraScreen: View {
     private func analysisLayers(size: CGSize) -> some View {
         switch phase {
         case .idle:
-            EmptyView()
+            CenterAimReticle(inside: false, accent: Theme.yellow)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
         case .reticle:
             ReticleOverlay(
                 targetCenter: reticleCenter,
-                reticleOffset: reticleOffset,
+                showTarget: targetReady,
                 progress: dwellProgress,
                 inside: reticleAligned,
                 statusText: analysisStage,
                 accent: Theme.yellow,
-                onDragChanged: { translation in
-                    updateReticleDrag(translation)
-                },
-                onDragEnded: { translation in
-                    endReticleDrag(translation)
-                },
                 onDistanceChanged: { distance in
                     analysisDistance = distance
                 }
@@ -287,6 +282,10 @@ struct CameraScreen: View {
                 accent: Theme.yellow
             )
             .ignoresSafeArea()
+
+            CenterAimReticle(inside: false, accent: Theme.yellow)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .allowsHitTesting(false)
 
             miniPreviewCard
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -546,17 +545,16 @@ struct CameraScreen: View {
     }
 
     private var reticleGuidance: String {
+        if !targetReady { return "Scanning scene…" }
         if reticleAligned { return "Hold steady — locking…" }
         let w = max(1, viewSize.width)
         let h = max(1, viewSize.height)
-        let plusX = w / 2 + reticleOffset.width
-        let plusY = h / 2 + reticleOffset.height
-        let dx = reticleCenter.x * w - plusX
-        let dy = reticleCenter.y * h - plusY
+        let dx = reticleCenter.x * w - w / 2
+        let dy = reticleCenter.y * h - h / 2
         if abs(dx) > abs(dy) {
-            return dx > 0 ? "Drag the + right" : "Drag the + left"
+            return dx > 0 ? "Move your phone right" : "Move your phone left"
         }
-        return dy > 0 ? "Drag the + down" : "Drag the + up"
+        return dy > 0 ? "Move your phone down" : "Move your phone up"
     }
 
     private var reticleHUD: some View {
@@ -572,7 +570,7 @@ struct CameraScreen: View {
             .padding(.vertical, 9)
             .glassCapsule()
 
-            Text(analysisNote ?? "Drag the + crosshair into the target box. Hold still for a moment to lock and expand framing.")
+            Text(analysisNote ?? (targetReady ? "Move your phone until the centre + locks onto the target dot. Hold still for a moment to expand framing." : "Scanning the scene for the best composition spot…"))
                 .font(Theme.sans(11, weight: .medium))
                 .foregroundStyle(.white.opacity(0.72))
                 .multilineTextAlignment(.center)
@@ -975,7 +973,7 @@ struct CameraScreen: View {
             sceneAnalysis = nil
             analysisNote = nil
             analysisUsedOffline = false
-            analysisStage = "Finding your subject…"
+            analysisStage = "Scanning scene…"
             reticleCenter = CGPoint(x: 0.5, y: 0.41)
         }
 
@@ -985,7 +983,6 @@ struct CameraScreen: View {
         let initialFrame = camera.liveFrame
 
         if let frame = initialFrame {
-            updateReticleTarget(from: frame)
             let seed = "reticle-\(camera.frameID)"
             analysisRequestTask = Task {
                 let outcome = await AIService.analyzeScene(
@@ -1005,11 +1002,13 @@ struct CameraScreen: View {
                     let center = outcome.value.smartCrop.cgRect
                     withAnimation(.spring(response: 0.45, dampingFraction: 0.84)) {
                         reticleCenter = clampedReticleCenter(CGPoint(x: center.midX, y: center.midY))
+                        targetReady = true
                     }
                 }
             }
         } else {
             analysisStage = "Look for your subject"
+            targetReady = true
         }
 
         let immediateSnap = settings.immediateAnalysisSnap
@@ -1019,14 +1018,14 @@ struct CameraScreen: View {
             while !Task.isCancelled {
                 guard phase == .reticle else { break }
                 let now = Date()
-                if sceneAnalysis == nil, now.timeIntervalSince(lastVisionUpdate) > 0.55 {
+                if targetReady, now.timeIntervalSince(lastVisionUpdate) > 0.45 {
                     lastVisionUpdate = now
                     if let frame = camera.liveFrame {
                         updateReticleTarget(from: frame)
                     }
                 }
                 let hasViewSize = viewSize.width > 1 && viewSize.height > 1
-                let inside = hasViewSize && analysisDistance <= reticleLockDistance
+                let inside = targetReady && hasViewSize && analysisDistance <= reticleLockDistance
                 if inside != reticleAligned {
                     reticleAligned = inside
                     if inside {
@@ -1081,43 +1080,8 @@ struct CameraScreen: View {
         )
     }
 
-    private func updateReticleDrag(_ translation: CGSize) {
-        if !isDraggingPlus {
-            isDraggingPlus = true
-            dragStartOffset = reticleOffset
-        }
-        let proposed = CGSize(
-            width: dragStartOffset.width + translation.width,
-            height: dragStartOffset.height + translation.height
-        )
-        reticleOffset = clampedReticleOffset(proposed)
-    }
-
-    private func endReticleDrag(_ translation: CGSize) {
-        let proposed = CGSize(
-            width: dragStartOffset.width + translation.width,
-            height: dragStartOffset.height + translation.height
-        )
-        reticleOffset = clampedReticleOffset(proposed)
-        dragStartOffset = reticleOffset
-        isDraggingPlus = false
-    }
-
-    private func clampedReticleOffset(_ offset: CGSize) -> CGSize {
-        let w = max(1, viewSize.width)
-        let h = max(1, viewSize.height)
-        let maxX = max(0, w * 0.42)
-        let maxY = max(0, h * 0.34)
-        return CGSize(
-            width: min(max(offset.width, -maxX), maxX),
-            height: min(max(offset.height, -maxY), maxY)
-        )
-    }
-
     private func resetReticleInteraction() {
-        reticleOffset = .zero
-        dragStartOffset = .zero
-        isDraggingPlus = false
+        targetReady = false
         analysisDistance = .greatestFiniteMagnitude
         dwellProgress = 0
         reticleAligned = false
@@ -1139,7 +1103,8 @@ struct CameraScreen: View {
             framingRect = target
             phase = .expanded
             dwellProgress = 1
-            reticleOffset = .zero
+            targetReady = false
+            reticleAligned = false
         }
         if let analysis = sceneAnalysis {
             let zoom = OfflineAI.snapZoom(analysis.zoom)
