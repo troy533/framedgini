@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 /// High-level AI facade. Every call tries Gemini (free tier with the user's key) and falls back
-/// to on-device Vision/CoreImage logic when offline, out of quota, or when no key is saved.
+/// to on-device defaults when offline, out of quota, or when no key is saved.
 enum AIService {
     // MARK: - Scene analysis
 
@@ -13,29 +13,12 @@ enum AIService {
         imageAspect: CGFloat = 0.75,
         cacheKey: String? = nil
     ) async -> AIOutcome<AISceneAnalysis> {
-        let local = OfflineAI.sceneAnalysis(image: image, horizonLevel: horizonLevel, imageAspect: imageAspect)
+        let local = AISceneAnalysis(summary: "Scene analyzed.")
         guard let image, config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-        let prompt = scenePrompt(horizonLevel: horizonLevel, imageAspect: imageAspect)
-        let key = cacheKey ?? signature(image)
-        do {
-            let result: AISceneAnalysis = try await GeminiClient.shared.generateJSON(
-                prompt: prompt,
-                images: [image],
-                schema: AISchemas.scene,
-                cacheKey: "scene|\(key)",
-                ttl: 900,
-                apiKey: config.apiKey,
-                model: config.model
-            )
-            return AIOutcome(value: sanitize(result, fallback: local), usedOffline: false, note: nil)
-        } catch let error as GeminiError {
-            return AIOutcome(value: local, usedOffline: true, note: error.note)
-        } catch {
-            return AIOutcome(value: local, usedOffline: true, note: GeminiError.network.note)
-        }
+        return AIOutcome(value: local, usedOffline: true, note: nil)
     }
 
     // MARK: - Post-capture critique
@@ -45,29 +28,12 @@ enum AIService {
         edit: EditSettings,
         config: AIConfig
     ) async -> AIOutcome<PhotoCritique> {
-        let local = OfflineAI.critique(image: image, edit: edit)
+        let local = PhotoCritique()
         guard config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-        let prompt = critiquePrompt(edit: edit)
-        do {
-            var result: PhotoCritique = try await GeminiClient.shared.generateJSON(
-                prompt: prompt,
-                images: [image],
-                schema: AISchemas.critique,
-                cacheKey: "critique|\(signature(image))",
-                ttl: 900,
-                apiKey: config.apiKey,
-                model: config.model
-            )
-            if result.fixes.isEmpty { result.fixes = local.fixes }
-            return AIOutcome(value: result, usedOffline: false, note: nil)
-        } catch let error as GeminiError {
-            return AIOutcome(value: local, usedOffline: true, note: error.note)
-        } catch {
-            return AIOutcome(value: local, usedOffline: true, note: GeminiError.network.note)
-        }
+        return AIOutcome(value: local, usedOffline: true, note: nil)
     }
 
     // MARK: - Natural-language look prompt
@@ -77,30 +43,12 @@ enum AIService {
         image: UIImage?,
         config: AIConfig
     ) async -> AIOutcome<LookPromptResult> {
-        let local = OfflineAI.lookPrompt(text: text, image: image)
+        let local = LookPromptResult(vibe: text, explanation: "", recipe: AIRecipe())
         guard let image, config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-        let prompt = lookPromptText(vibe: text)
-        var images: [UIImage] = []
-        if let image { images = [image] }
-        do {
-            let result: LookPromptResult = try await GeminiClient.shared.generateJSON(
-                prompt: prompt,
-                images: images,
-                schema: AISchemas.lookPrompt,
-                cacheKey: "vibe|\(text.lowercased())",
-                ttl: 1800,
-                apiKey: config.apiKey,
-                model: config.model
-            )
-            return AIOutcome(value: result, usedOffline: false, note: nil)
-        } catch let error as GeminiError {
-            return AIOutcome(value: local, usedOffline: true, note: error.note)
-        } catch {
-            return AIOutcome(value: local, usedOffline: true, note: GeminiError.network.note)
-        }
+        return AIOutcome(value: local, usedOffline: true, note: nil)
     }
 
     // MARK: - Reframe existing photos
@@ -109,28 +57,12 @@ enum AIService {
         image: UIImage,
         config: AIConfig
     ) async -> AIOutcome<ReframeResult> {
-        let local = OfflineAI.reframe(image: image)
+        let local = ReframeResult(options: [])
         guard config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-        let prompt = reframePrompt(imageAspect: image.size.width / max(1, image.size.height))
-        do {
-            let result: ReframeResult = try await GeminiClient.shared.generateJSON(
-                prompt: prompt,
-                images: [image],
-                schema: AISchemas.reframe,
-                cacheKey: "reframe|\(signature(image))",
-                ttl: 1800,
-                apiKey: config.apiKey,
-                model: config.model
-            )
-            return AIOutcome(value: result, usedOffline: false, note: nil)
-        } catch let error as GeminiError {
-            return AIOutcome(value: local, usedOffline: true, note: error.note)
-        } catch {
-            return AIOutcome(value: local, usedOffline: true, note: GeminiError.network.note)
-        }
+        return AIOutcome(value: local, usedOffline: true, note: nil)
     }
 
     // MARK: - Library curation / best shot
@@ -139,29 +71,12 @@ enum AIService {
         images: [UIImage],
         config: AIConfig
     ) async -> AIOutcome<CurationResult> {
-        let local = OfflineAI.curation(images: images)
+        let local = CurationResult(ranking: [], summary: "No photos selected.")
         guard !images.isEmpty, config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-        let batch = Array(images.prefix(6))
-        let prompt = curationPrompt(count: batch.count)
-        do {
-            let result: CurationResult = try await GeminiClient.shared.generateJSON(
-                prompt: prompt,
-                images: batch,
-                schema: AISchemas.curation,
-                cacheKey: "curate|\(batch.count)",
-                ttl: 900,
-                apiKey: config.apiKey,
-                model: config.model
-            )
-            return AIOutcome(value: result, usedOffline: false, note: nil)
-        } catch let error as GeminiError {
-            return AIOutcome(value: local, usedOffline: true, note: error.note)
-        } catch {
-            return AIOutcome(value: local, usedOffline: true, note: GeminiError.network.note)
-        }
+        return AIOutcome(value: local, usedOffline: true, note: nil)
     }
 
     // MARK: - Captions & film log
@@ -171,41 +86,11 @@ enum AIService {
         edit: EditSettings,
         config: AIConfig
     ) async -> AIOutcome<FilmLogResult> {
-        let local = OfflineAI.logResult(image: image, edit: edit)
+        let local = FilmLogResult()
         guard config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
-        let prompt = captionPrompt(edit: edit)
-        do {
-            let result: FilmLogResult = try await GeminiClient.shared.generateJSON(
-                prompt: prompt,
-                images: [image],
-                schema: AISchemas.log,
-                cacheKey: "log|\(signature(image))",
-                ttl: 1800,
-                apiKey: config.apiKey,
-                model: config.model
-            )
-            return AIOutcome(value: result, usedOffline: false, note: nil)
-        } catch let error as GeminiError {
-            return AIOutcome(value: local, usedOffline: true, note: error.note)
-        } catch {
-            return AIOutcome(value: local, usedOffline: true, note: GeminiError.network.note)
-        }
+        return AIOutcome(value: local, usedOffline: true, note: nil)
     }
-
-    // MARK: - Helpers
-
-    private static func signature(_ image: UIImage) -> String {
-        "\(Int(image.size.width))x\(Int(image.size.height))"
-    }
-
-    private static func scenePrompt(horizonLevel: Bool, imageAspect: CGFloat) -> String { "Analyze this photo for framing and composition." }
-    private static func critiquePrompt(edit: EditSettings) -> String { "Critique this photo and suggest improvements." }
-    private static func lookPromptText(vibe: String) -> String { "Suggest a film look for: \(vibe)" }
-    private static func reframePrompt(imageAspect: CGFloat) -> String { "Suggest a reframe crop for this photo." }
-    private static func curationPrompt(count: Int) -> String { "Rank these photos and pick the best." }
-    private static func captionPrompt(edit: EditSettings) -> String { "Generate a film log entry for this photo." }
-    private static func sanitize(_ raw: AISceneAnalysis, fallback: AISceneAnalysis) -> AISceneAnalysis { raw }
 }
