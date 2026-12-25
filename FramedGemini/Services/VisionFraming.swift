@@ -9,9 +9,23 @@ enum VisionFraming {
     static func compactTargetRect(from crop: CGRect) -> CGRect {
         let bounds = CGRect(x: 0.06, y: 0.16, width: 0.88, height: 0.66)
         let clamped = crop.intersection(bounds)
-        let isNull = clamped.isNull
-        var w = isNull ? 0.20 : clamped.width
-        var h = isNull ? 0.12 : clamped.height
+        let hasIntersection = !clamped.isNull && !clamped.isEmpty
+        var w: CGFloat
+        var h: CGFloat
+        var cx: CGFloat
+        var cy: CGFloat
+        if hasIntersection {
+            w = clamped.width
+            h = clamped.height
+            cx = clamped.midX
+            cy = clamped.midY
+        } else {
+            // No usable overlap: keep the crop's own position instead of snapping to center.
+            w = crop.width.isFinite ? crop.width : 0.20
+            h = crop.height.isFinite ? crop.height : 0.12
+            cx = min(max(crop.midX.isFinite ? crop.midX : bounds.midX, bounds.minX), bounds.maxX)
+            cy = min(max(crop.midY.isFinite ? crop.midY : bounds.minY, bounds.minY), bounds.maxY)
+        }
         let maxW: CGFloat = 0.30
         let maxH: CGFloat = 0.12
         if w > maxW || h > maxH {
@@ -21,10 +35,8 @@ enum VisionFraming {
         }
         w = min(max(w, 0.16), maxW)
         h = min(max(h, 0.11), maxH)
-        let cx = isNull ? 0.5 : clamped.midX
-        let cy = isNull ? 0.48 : clamped.midY
-        let x = min(max(cx - w / 2, 0.03), 0.97 - w)
-        let y = min(max(cy - h / 2, 0.16), 0.84 - h)
+        let x = min(max(cx - w / 2, bounds.minX), bounds.maxX - w)
+        let y = min(max(cy - h / 2, bounds.minY), bounds.maxY - h)
         return CGRect(x: x, y: y, width: w, height: h)
     }
 

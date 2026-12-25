@@ -164,7 +164,7 @@ struct CameraScreen: View {
             }
         }
         .overlay(alignment: .top) {
-            if let toast && !captureInProgress {
+            if let toast, !captureInProgress {
                 Text(toast)
                     .font(Theme.rounded(13, weight: .bold))
                     .foregroundStyle(.white)
@@ -390,7 +390,7 @@ struct CameraScreen: View {
 
                 if !nearPreset {
                     Text(zoomLabel(effectiveZoom))
-                        .font(Theme.rounded(12, weight: .heavy))
+                        .font(Theme.rounded(13, weight: .heavy))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
@@ -574,7 +574,7 @@ struct CameraScreen: View {
 
     private var aimDirection: AimDirection? {
         guard phase != .idle else { return nil }
-        if phase == .target && !targetReady { return nil }
+        if phase == .target && !targetReady { return false }
         return AimGuidanceState.direction(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)
     }
 
