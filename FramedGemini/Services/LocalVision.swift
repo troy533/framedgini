@@ -244,6 +244,8 @@ enum LocalVision {
         var horizontal = ""
         if dy < -0.12 { vertical = "upper" } else if dy > 0.12 { vertical = "lower" }
         if dx < -0.12 { horizontal = "left" } else if dx > 0.12 { horizontal = "right" }
+        let pieces = [vertical, horizontal].filter { !$0.isEmpty }
+        let joined = pieces.isEmpty ? "" : pieces[0] + (pieces.count > 1 ? " " + pieces[1] : "")
         return joined.isEmpty ? "center" : joined
     }
 }

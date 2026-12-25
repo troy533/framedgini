@@ -574,7 +574,7 @@ struct CameraScreen: View {
 
     private var aimDirection: AimDirection? {
         guard phase != .idle else { return nil }
-        if phase == .target && !targetReady { return false }
+        if phase == .target && !targetReady { return nil }
         return AimGuidanceState.direction(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)
     }
 
@@ -838,7 +838,7 @@ struct CameraScreen: View {
                 .font(.system(size: 30, weight: .semibold))
                 .foregroundStyle(Theme.yellow)
             Text("Camera access is off")
-                .font(Theme.serif(20, weight: .bold))
+                .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(Theme.creamInk)
             Text("Enable the camera in Settings to frame your shot.")
                 .font(Theme.sans(14, weight: .medium))
