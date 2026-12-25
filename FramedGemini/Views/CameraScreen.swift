@@ -232,12 +232,18 @@ struct CameraScreen: View {
 
                 VStack(spacing: 8) {
                     if targetReady && isCenterAligned {
-                        Text("Release to lock")
-                            .font(Theme.rounded(11, weight: .heavy))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(Theme.yellow))
+                        Button {
+                            lockOnSubject()
+                        } label: {
+                            Text("Release to lock")
+                                .font(Theme.rounded(11, weight: .heavy))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(Theme.yellow))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Lock frame")
                     }
                     Text(targetReady ? "Size the frame. It locks when you let go." : "Scanning scene…")
                         .font(Theme.rounded(13, weight: .bold))
@@ -246,9 +252,9 @@ struct CameraScreen: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                         .glassCapsule()
+                        .allowsHitTesting(false)
                 }
-                .padding(.bottom, 34)
-                .allowsHitTesting(false)
+                .padding(.bottom, 190)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -444,6 +450,12 @@ struct CameraScreen: View {
                 Button {
                     if phase == .idle {
                         startScan()
+                    } else if phase == .target {
+                        if targetReady {
+                            lockOnSubject()
+                        } else {
+                            showToast("Scanning scene…")
+                        }
                     } else if phase == .ready {
                         takePhoto()
                     }
@@ -458,6 +470,10 @@ struct CameraScreen: View {
                                 .fill(Color.white)
                                 .frame(width: 64, height: 64)
                                 .scaleEffect(camera.isCapturing ? 0.86 : 1)
+                        } else if phase == .target && targetReady {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 30, weight: .bold))
+                                .foregroundStyle(Theme.yellow)
                         } else {
                             Image(systemName: "plus")
                                 .font(.system(size: 30, weight: .bold))
@@ -467,8 +483,8 @@ struct CameraScreen: View {
                     .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
                 }
                 .buttonStyle(.plain)
-                .disabled(phase == .target)
-                .accessibilityLabel(phase == .ready ? "Take photo" : "Scan scene")
+                .disabled(phase == .target && !targetReady)
+                .accessibilityLabel(phase == .ready ? "Take photo" : (phase == .target ? "Lock frame" : "Scan scene"))
 
                 Spacer()
 
