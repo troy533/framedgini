@@ -1,36 +1,5 @@
 import SwiftUI
 
-/// Corner brackets for the compact target reticle.
-struct ReticleCorners: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let length = rect.width * 0.24
-        let inset: CGFloat = 1
-        let minX = rect.minX + inset
-        let maxX = rect.maxX - inset
-        let minY = rect.minY + inset
-        let maxY = rect.maxY - inset
-
-        // Top-left
-        path.move(to: CGPoint(x: minX, y: minY + length))
-        path.addLine(to: CGPoint(x: minX, y: minY))
-        path.addLine(to: CGPoint(x: minX + length, y: minY))
-        // Top-right
-        path.move(to: CGPoint(x: maxX - length, y: minY))
-        path.addLine(to: CGPoint(x: maxX, y: minY))
-        path.addLine(to: CGPoint(x: maxX, y: minY + length))
-        // Bottom-right
-        path.move(to: CGPoint(x: maxX, y: maxY - length))
-        path.addLine(to: CGPoint(x: maxX, y: maxY))
-        path.addLine(to: CGPoint(x: maxX - length, y: maxY))
-        // Bottom-left
-        path.move(to: CGPoint(x: minX + length, y: maxY))
-        path.addLine(to: CGPoint(x: minX, y: maxY))
-        path.addLine(to: CGPoint(x: minX, y: maxY - length))
-        return path
-    }
-}
-
 /// Fixed center "+" reticle. It always sits at the exact center of the viewfinder and has
 /// no drag gesture and no offset binding.
 struct CenterAimReticle: View {
@@ -59,112 +28,147 @@ struct CenterAimReticle: View {
     }
 }
 
-/// Analysis overlay with two fixed layers:
-/// 1. The fixed center "+" aim reticle.
-/// 2. A fixed target framing box + center dot at the detected composition anchor.
-/// Neither layer has a drag gesture or an offset.
-struct ReticleOverlay: View {
-    let targetCenter: CGPoint
-    let showTarget: Bool
-    let progress: Double
-    let inside: Bool
-    let statusText: String
+// MARK: - Aim guidance
+
+/// Direction from the center reticle to the target, in screen terms.
+enum AimDirection: Equatable {
+    case left, right, up, down
+
+    var label: String {
+        switch self {
+        case .left: return "Move left"
+        case .right: return "Move right"
+        case .up: return "Move up"
+        case .down: return "Move down"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .left: return "arrow.left"
+        case .right: return "arrow.right"
+        case .up: return "arrow.up"
+        case .down: return "arrow.down"
+        }
+    }
+}
+
+/// Shared math for the aiming guidance. Offsets are relative to the center reticle and
+/// are corrected for the view aspect, so the tolerance is the same in points everywhere.
+enum AimGuidanceState {
+    /// Target center minus the reticle center, in units of view width.
+    /// `zoom` magnifies the offset the same way the camera zoom magnifies the target.
+    static func offset(target: CGPoint, zoom: CGFloat, viewAspect: CGFloat) -> CGVector {
+        let z = max(1, zoom)
+        let dx = (target.x - 0.5) * z
+        let dy = (target.y - 0.5) * z / max(0.2, viewAspect)
+        return CGVector(dx: dx, dy: dy)
+    }
+
+    /// True when the target sits inside the center reticle ring.
+    static func isAligned(target: CGPoint, zoom: CGFloat, viewAspect: CGFloat, tolerance: CGFloat = 0.075) -> Bool {
+        let o = offset(target: target, zoom: zoom, viewAspect: viewAspect)
+        return hypot(o.dx, o.dy) < tolerance
+    }
+
+    /// Dominant axis toward the target. Nil when aligned.
+    static func direction(target: CGPoint, zoom: CGFloat, viewAspect: CGFloat) -> AimDirection? {
+        guard !isAligned(target: target, zoom: zoom, viewAspect: viewAspect) else { return nil }
+        let o = offset(target: target, zoom: zoom, viewAspect: viewAspect)
+        if abs(o.dx) >= abs(o.dy) {
+            return o.dx >= 0 ? .right : .left
+        }
+        return o.dy >= 0 ? .down : .up
+    }
+}
+
+/// Single soft chevron that sits near the edge of the viewfinder and points toward the target.
+struct EdgeAimChevron: View {
+    let angle: CGFloat
     let accent: Color
 
-    /// Size of the fixed target box in points.
-    static let targetSide: CGFloat = 88
-    /// Extra edge tolerance for the center + to count as inside the box.
-    static let hitTolerance: CGFloat = 10
-    /// Radius around the target box center that counts as aligned with the box.
-    static let lockRadius: CGFloat = targetSide / 2 + hitTolerance
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.black.opacity(0.30))
+                .frame(width: 36, height: 36)
+            Circle()
+                .stroke(accent.opacity(0.65), lineWidth: 1.2)
+                .frame(width: 36, height: 36)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 16, weight: .heavy))
+                .foregroundStyle(.white)
+                .rotationEffect(.radians(Double(angle)))
+        }
+        .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
 
-    private var side: CGFloat { Self.targetSide }
+/// Live aiming guidance for the sizing and lock phases. It tracks the target center
+/// relative to the center reticle, shows one directional chevron toward the target, and
+/// shows a plain "Move left/right/up/down" cue. When the reticle lines up with the target
+/// it confirms with "Aligned" and a green pulse ring. No background detections are drawn.
+struct AimGuidanceOverlay: View {
+    let targetCenter: CGPoint
+    let zoom: CGFloat
+    let viewAspect: CGFloat
+    var accent: Color = Theme.yellow
+    var alignedAccent: Color = Theme.emerald
+    var active: Bool = true
 
     var body: some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
             let h = max(1, geo.size.height)
-            let centerPoint = CGPoint(x: w / 2, y: h / 2)
-            let targetPoint = CGPoint(x: targetCenter.x * w, y: targetCenter.y * h)
-            let labelX = min(max(targetPoint.x, 110), max(110, w - 110))
-            let labelY = min(targetPoint.y + side / 2 + 34, max(120, h - 190))
-            let canvasSize = CGSize(width: w, height: h)
+            let center = CGPoint(x: w / 2, y: h / 2)
+            let offset = AimGuidanceState.offset(target: targetCenter, zoom: zoom, viewAspect: viewAspect)
+            let aligned = AimGuidanceState.isAligned(target: targetCenter, zoom: zoom, viewAspect: viewAspect)
+            let direction = AimGuidanceState.direction(target: targetCenter, zoom: zoom, viewAspect: viewAspect)
 
-            ZStack(alignment: .topLeading) {
-                if showTarget {
-                    fixedTargetLayer(
-                        targetPoint: targetPoint,
-                        labelPoint: CGPoint(x: labelX, y: labelY),
-                        canvasSize: canvasSize
-                    )
+            if active {
+                ZStack {
+                    if !aligned {
+                        let length = max(0.0001, hypot(offset.dx, offset.dy))
+                        let radius = min(w, h) * 0.40
+                        let pos = CGPoint(
+                            x: center.x + offset.dx / length * radius,
+                            y: center.y + offset.dy / length * radius
+                        )
+                        EdgeAimChevron(angle: atan2(offset.dy, offset.dx), accent: accent)
+                            .position(pos)
+                            .transition(.opacity)
+                    }
+
+                    HStack(spacing: 6) {
+                        if aligned {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(alignedAccent)
+                            Text("Aligned")
+                                .foregroundStyle(.white)
+                        } else if let direction {
+                            Image(systemName: direction.icon)
+                                .foregroundStyle(accent)
+                            Text(direction.label)
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .font(Theme.rounded(12, weight: .heavy))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .glassCapsule()
+                    .position(x: center.x, y: center.y - 78)
+                    .opacity(aligned || direction != nil ? 1 : 0)
                 }
-                CenterAimReticle(inside: inside, accent: accent)
-                    .frame(width: 64, height: 64)
-                    .position(centerPoint)
+                .frame(width: w, height: h)
+                .animation(.spring(response: 0.28, dampingFraction: 0.82), value: aligned)
+                .animation(.easeOut(duration: 0.2), value: direction)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .frame(width: w, height: h, alignment: .topLeading)
-            .coordinateSpace(.named("analysisSpace"))
         }
         .ignoresSafeArea()
-    }
-
-    /// Fixed target layer: box, center dot, dwell ring and status chip. No gesture, no offset.
-    /// The yellow box stays visible for the whole analysis session until lock or cancel.
-    /// The LOCKED label shows only while `inside` is true.
-    private func fixedTargetLayer(targetPoint: CGPoint, labelPoint: CGPoint, canvasSize: CGSize) -> some View {
-        ZStack(alignment: .topLeading) {
-            Circle()
-                .fill(accent.opacity(inside ? 0.16 : 0.10))
-                .frame(width: side + 26, height: side + 26)
-                .position(targetPoint)
-
-            Circle()
-                .stroke(accent.opacity(inside ? 1 : 0.6), lineWidth: inside ? 2.6 : 1.4)
-                .frame(width: side * 0.62, height: side * 0.62)
-                .position(targetPoint)
-
-            ReticleCorners()
-                .stroke(accent, style: StrokeStyle(lineWidth: inside ? 3.6 : 3.2, lineCap: .round, lineJoin: .round))
-                .frame(width: side, height: side)
-                .position(targetPoint)
-                .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
-
-            Circle()
-                .fill(accent)
-                .frame(width: inside ? 12 : 10, height: inside ? 12 : 10)
-                .position(targetPoint)
-                .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
-
-            Circle()
-                .stroke(Color.white.opacity(0.22), lineWidth: 3)
-                .frame(width: 54, height: 54)
-                .position(targetPoint)
-            Circle()
-                .trim(from: 0, to: CGFloat(max(0.001, min(1, progress))))
-                .stroke(accent, style: StrokeStyle(lineWidth: 3.6, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .frame(width: 54, height: 54)
-                .position(targetPoint)
-                .opacity(progress > 0.001 ? 1 : 0)
-
-            VStack(spacing: 2) {
-                if inside {
-                    Text("LOCKED")
-                        .font(Theme.rounded(9, weight: .heavy))
-                        .tracking(0.8)
-                        .foregroundStyle(accent)
-                }
-                Text(statusText)
-                    .font(Theme.rounded(10, weight: .heavy))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .glassCapsule()
-            }
-            .position(x: labelPoint.x, y: labelPoint.y)
-        }
-        .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
     }
 }
 
@@ -238,80 +242,5 @@ struct TargetBoxOverlay: View {
                     }
             )
             .position(point)
-    }
-}
-
-/// One subject label bubble with a leader line pointing at its subject.
-struct SubjectLabelBubble: View {
-    let subject: SceneSubject
-    let anchor: CGPoint
-    let tip: CGPoint
-    let accent: Color
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Path { path in
-                path.move(to: anchor)
-                path.addLine(to: tip)
-            }
-            .stroke(accent.opacity(0.9), lineWidth: 1.4)
-
-            Circle()
-                .fill(accent)
-                .frame(width: 7, height: 7)
-                .position(anchor)
-
-            Circle()
-                .stroke(accent, lineWidth: 1.4)
-                .frame(width: 7, height: 7)
-                .position(tip)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(subject.label.uppercased())
-                    .font(Theme.rounded(9, weight: .heavy))
-                    .tracking(0.5)
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-                if !subject.leaderCue.isEmpty {
-                    Text(subject.leaderCue)
-                        .font(Theme.sans(8, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .glassRounded(8)
-            .fixedSize()
-            .position(x: tip.x, y: tip.y - 15)
-        }
-    }
-}
-
-/// Shows AI detected subjects with concise labels, leader lines and direction cues.
-struct SubjectLabelsOverlay: View {
-    let subjects: [SceneSubject]
-    let viewSize: CGSize
-    let accent: Color
-    var maxCount: Int = 3
-
-    var body: some View {
-        let w = max(1, viewSize.width)
-        let h = max(1, viewSize.height)
-        ZStack(alignment: .topLeading) {
-            ForEach(Array(subjects.prefix(maxCount))) { subject in
-                let rect = subject.rect.cgRect
-                let anchor = CGPoint(x: rect.midX * w, y: rect.midY * h)
-                let offsetX: CGFloat = rect.midX > 0.52 ? -64 : 64
-                let offsetY: CGFloat = rect.midY > 0.5 ? -42 : 42
-                let tip = CGPoint(
-                    x: min(max(anchor.x + offsetX, 64), max(64, w - 64)),
-                    y: min(max(anchor.y + offsetY, 130), max(130, h - 190))
-                )
-                SubjectLabelBubble(subject: subject, anchor: anchor, tip: tip, accent: accent)
-            }
-        }
-        .frame(width: w, height: h, alignment: .topLeading)
-        .allowsHitTesting(false)
     }
 }

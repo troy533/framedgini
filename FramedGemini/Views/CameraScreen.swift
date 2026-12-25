@@ -23,6 +23,7 @@ struct CameraScreen: View {
     @State private var analysisRequestTask: Task<Void, Never>?
     @State private var analysisSessionID = UUID()
     @State private var framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
+    @State private var lockedTargetCenter = CGPoint(x: 0.5, y: 0.48)
     @State private var pendingCapture: Task<Void, Never>?
     @State private var zoomSettled = false
     @State private var stripZoom: CGFloat = 1
@@ -112,6 +113,11 @@ struct CameraScreen: View {
                 camera.stop()
             default:
                 break
+            }
+        }
+        .onChange(of: aimIsAligned) { _, aligned in
+            if aligned {
+                UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
             }
         }
     }
@@ -217,6 +223,16 @@ struct CameraScreen: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
+            AimGuidanceOverlay(
+                targetCenter: CGPoint(x: targetRect.midX, y: targetRect.midY),
+                zoom: 1,
+                viewAspect: viewAspect,
+                accent: Theme.yellow,
+                alignedAccent: Theme.yellow,
+                active: targetReady
+            )
+            .ignoresSafeArea()
+
             TargetBoxOverlay(
                 rect: $targetRect,
                 aligned: isCenterAligned,
@@ -229,15 +245,30 @@ struct CameraScreen: View {
 
     private var readyLayer: some View {
         ZStack {
-            if zoomSettled {
+            AimGuidanceOverlay(
+                targetCenter: lockedTargetCenter,
+                zoom: max(1, stripZoom),
+                viewAspect: viewAspect,
+                accent: Theme.yellow,
+                alignedAccent: Theme.emerald,
+                active: true
+            )
+            .ignoresSafeArea()
+
+            ZStack {
+                if aimIsAligned {
+                    Circle()
+                        .stroke(Theme.emerald.opacity(0.85), lineWidth: 2.5)
+                        .frame(width: 82, height: 82)
+                        .transition(.scale(scale: 1.3).combined(with: .opacity))
+                }
                 CenterAimReticle(inside: true, accent: Theme.emerald)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                    .transition(.scale(scale: 0.7).combined(with: .opacity))
             }
+            .animation(.spring(response: 0.3, dampingFraction: 0.78), value: aimIsAligned)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: zoomSettled)
     }
 
     private func cameraHUD(topInset: CGFloat) -> some View {
@@ -517,6 +548,22 @@ struct CameraScreen: View {
         targetRect.insetBy(dx: -0.02, dy: -0.02).contains(CGPoint(x: 0.5, y: 0.5))
     }
 
+    /// Anchor used for the aiming guidance: the live yellow box while sizing,
+    /// and the user-sized box center captured at lock time while locked.
+    private var aimTargetCenter: CGPoint {
+        phase == .ready ? lockedTargetCenter : CGPoint(x: targetRect.midX, y: targetRect.midY)
+    }
+
+    private var aimZoom: CGFloat {
+        phase == .ready ? max(1, stripZoom) : 1
+    }
+
+    private var aimIsAligned: Bool {
+        guard phase != .idle else { return false }
+        if phase == .target && !targetReady { return false }
+        return AimGuidanceState.isAligned(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)
+    }
+
     private func startScan() {
         guard camera.isAuthorized, !camera.permissionDenied else {
             showToast("Camera access is needed to scan")
@@ -621,9 +668,10 @@ struct CameraScreen: View {
 
         // The camera itself zooms in, so the captured frame is the locked view.
         framingRect = CGRect(x: 0, y: 0, width: 1, height: 1)
-        if let analysis = sceneAnalysis {
-            aspect = analysis.cameraAspect
-        }
+        let lockedCenter = CGPoint(x: targetRect.midX, y: targetRect.midY)
+        lockedTargetCenter = lockedCenter
+        // Anchor focus and exposure to the user-sized box, not to background contrast.
+        camera.focusAndExpose(at: lockedCenter)
         let targetZoom = punchInZoom(for: targetRect)
 
         withAnimation(.spring(response: 0.4, dampingFraction: 0.84)) {
@@ -678,6 +726,7 @@ struct CameraScreen: View {
         pendingCapture = nil
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         camera.setZoom(1)
+        camera.focusAndExpose(at: CGPoint(x: targetRect.midX, y: targetRect.midY))
         framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
         withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
             phase = .target
@@ -693,6 +742,7 @@ struct CameraScreen: View {
         analysisRequestTask?.cancel()
         analysisRequestTask = nil
         camera.setZoom(1)
+        camera.resetFocus()
         framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
         withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
             phase = .idle

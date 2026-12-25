@@ -187,6 +187,64 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
+    /// Anchors focus and exposure to the user's target so bright or busy background
+    /// objects cannot pull the camera away from the framed subject.
+    func focusAndExpose(at normalized: CGPoint) {
+        let portraitPoint = CGPoint(
+            x: min(max(normalized.y, 0.05), 0.95),
+            y: min(max(1 - normalized.x, 0.05), 0.95)
+        )
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.device else { return }
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = portraitPoint
+                    if device.isFocusModeSupported(.autoFocus) {
+                        device.focusMode = .autoFocus
+                    }
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = portraitPoint
+                    if device.isExposureModeSupported(.autoExpose) {
+                        device.exposureMode = .autoExpose
+                    }
+                }
+                if device.isSubjectAreaChangeMonitoringEnabled {
+                    device.isSubjectAreaChangeMonitoringEnabled = false
+                }
+            } catch {
+                self.report(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Restores continuous focus and exposure after the target lock ends.
+    func resetFocus() {
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.device else { return }
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                }
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                }
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+            } catch {
+                self.report(error.localizedDescription)
+            }
+        }
+    }
+
     func toggleFlash() {
         DispatchQueue.main.async { [weak self] in
             self?.flashOn.toggle()
