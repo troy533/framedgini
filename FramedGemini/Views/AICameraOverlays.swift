@@ -223,17 +223,12 @@ struct TargetBoxOverlay: View {
                         guard let start = cornerStart else { return }
                         let dx = value.translation.width
                         let dy = value.translation.height
-                        let geo = value.location
-                        _ = geo
                         let minSize: CGFloat = 0.12
-                        let low: CGFloat = 0.02
                         let high: CGFloat = 0.98
-                        var minX = start.rect.minX
-                        var maxX = start.rect.maxX
-                        var minY = start.rect.minY
-                        var maxY = start.rect.maxY
-                        maxX = max(min(high, start.rect.maxX + dx / max(1, UIScreen.main.bounds.width)), minX + minSize)
-                        maxY = max(min(high, start.rect.maxY + dy / max(1, UIScreen.main.bounds.height)), minY + minSize)
+                        let minX = start.rect.minX
+                        let minY = start.rect.minY
+                        let maxX = max(min(high, start.rect.maxX + dx / max(1, UIScreen.main.bounds.width)), minX + minSize)
+                        let maxY = max(min(high, start.rect.maxY + dy / max(1, UIScreen.main.bounds.height)), minY + minSize)
                         rect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
                     }
                     .onEnded { _ in
