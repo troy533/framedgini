@@ -18,6 +18,8 @@ struct CameraScreen: View {
     @State private var viewAspect: CGFloat = 9.0 / 19.5
     @State private var targetRect = CGRect(x: 0.40, y: 0.43, width: 0.20, height: 0.12)
     @State private var targetReady = false
+    @State private var recommendedZoom: CGFloat = 1
+    @State private var targetConfidence: Double = 0.5
     @State private var sceneAnalysis: AISceneAnalysis?
     @State private var analysisStage = "Scanning scene…"
     @State private var analysisRequestTask: Task<Void, Never>?
@@ -248,6 +250,9 @@ struct CameraScreen: View {
 
     private var readyLayer: some View {
         ZStack {
+            // Zoom/alignment state: show only the "+" reticle and alignment ring.
+            // The yellow sizing rectangle is cleared here so it cannot stay stuck
+            // as a giant center-screen box covering the reticle.
             ZStack {
                 AlignmentRing(progress: aimProgress, aligned: aimIsAligned, accent: Theme.emerald)
                 if aimIsAligned {
@@ -541,6 +546,8 @@ struct CameraScreen: View {
         targetRect.insetBy(dx: -0.02, dy: -0.02).contains(CGPoint(x: 0.5, y: 0.5))
     }
 
+    /// Anchor used for the aiming guidance: the live yellow box while sizing,
+    /// and the user-sized box center captured at lock time while locked.
     private var aimTargetCenter: CGPoint {
         phase == .ready ? lockedTargetCenter : CGPoint(x: targetRect.midX, y: targetRect.midY)
     }
@@ -555,6 +562,7 @@ struct CameraScreen: View {
         return AimGuidanceState.isAligned(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)
     }
 
+    /// Alignment progress for the reticle ring while locked.
     private var aimProgress: CGFloat {
         guard phase == .ready else { return 0 }
         return AimGuidanceState.closeness(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)
@@ -566,6 +574,8 @@ struct CameraScreen: View {
         return AimGuidanceState.direction(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)
     }
 
+    /// Bottom dock hint. It shows the aiming cue and the ready state, but a shot
+    /// only happens when the user taps the shutter.
     private var hintText: String {
         switch phase {
         case .idle:
@@ -592,6 +602,8 @@ struct CameraScreen: View {
         withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
             phase = .target
             targetReady = false
+            recommendedZoom = 1
+            targetConfidence = 0.5
             sceneAnalysis = nil
             analysisStage = "Scanning scene…"
             targetRect = CGRect(x: 0.40, y: 0.43, width: 0.20, height: 0.12)
@@ -624,7 +636,9 @@ struct CameraScreen: View {
                 guard analysisSessionID == sessionID, phase == .target else { return }
                 sceneAnalysis = outcome.value
                 analysisStage = outcome.value.primaryTip
+                targetConfidence = outcome.value.targetConfidence
                 let box = detectedTargetRect(from: outcome.value.smartCrop.cgRect)
+                recommendedZoom = VisionFraming.recommendedZoom(for: box)
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
                     targetRect = box
                     targetReady = true
@@ -634,25 +648,7 @@ struct CameraScreen: View {
     }
 
     private func detectedTargetRect(from crop: CGRect) -> CGRect {
-        let bounds = CGRect(x: 0.06, y: 0.16, width: 0.88, height: 0.66)
-        let clamped = crop.intersection(bounds)
-        let isNull = clamped.isNull
-        var w = isNull ? 0.20 : clamped.width
-        var h = isNull ? 0.12 : clamped.height
-        let maxW: CGFloat = 0.30
-        let maxH: CGFloat = 0.12
-        if w > maxW || h > maxH {
-            let scale = min(maxW / max(w, 0.001), maxH / max(h, 0.001))
-            w *= scale
-            h *= scale
-        }
-        w = min(max(w, 0.16), maxW)
-        h = min(max(h, 0.11), maxH)
-        let cx = isNull ? 0.5 : clamped.midX
-        let cy = isNull ? 0.48 : clamped.midY
-        let x = min(max(cx - w / 2, 0.03), 0.97 - w)
-        let y = min(max(cy - h / 2, 0.16), 0.84 - h)
-        return CGRect(x: x, y: y, width: w, height: h)
+        VisionFraming.compactTargetRect(from: crop)
     }
 
     private func handleTargetRelease() {
@@ -668,6 +664,10 @@ struct CameraScreen: View {
         return min(CGFloat(10), max(CGFloat(1), CGFloat(0.94) / max(CGFloat(0.1), tightest)))
     }
 
+    /// Releases the yellow frame: the HUD collapses, the camera punches in on the boxed
+    /// subject, the zoom strip shifts to the locked zoom, and the bottom-right control
+    /// becomes the reset/retry icon. It NEVER takes a photo or opens the editor by itself.
+    /// The photo is taken only when the user taps the shutter in the locked view.
     private func lockOnSubject() {
         guard phase == .target, targetReady else { return }
         guard pendingCapture == nil, !camera.isCapturing else { return }
@@ -675,12 +675,16 @@ struct CameraScreen: View {
         analysisRequestTask?.cancel()
         analysisRequestTask = nil
 
+        // The camera itself zooms in, so the captured frame is the locked view.
         framingRect = CGRect(x: 0, y: 0, width: 1, height: 1)
         let lockedCenter = CGPoint(x: targetRect.midX, y: targetRect.midY)
         lockedTargetCenter = lockedCenter
+        // Anchor the fixed target box coordinates at lock time; never re-project later.
         lockedTargetRect = targetRect
+        // Anchor focus and exposure to the user-sized box, not to background contrast.
         camera.focusAndExpose(at: lockedCenter)
-        let targetZoom = punchInZoom(for: targetRect)
+        let rawZoom = recommendedZoom > 1 ? recommendedZoom : punchInZoom(for: targetRect)
+        let targetZoom = min(camera.maxZoomFactor, max(camera.minZoomFactor, rawZoom))
 
         withAnimation(.spring(response: 0.4, dampingFraction: 0.84)) {
             phase = .ready
@@ -710,6 +714,7 @@ struct CameraScreen: View {
                 }
             }
 
+            // Wait for the punch-in zoom to finish locking.
             for _ in 0..<40 {
                 if Task.isCancelled { return }
                 let zs = await MainActor.run { zoomSettled }
@@ -718,6 +723,8 @@ struct CameraScreen: View {
             }
             guard !Task.isCancelled else { return }
 
+            // Brief settle: require continuous alignment for ~0.5s before auto-capture.
+            // Auto-capture only after alignment + zoom lock + settle; never on lock/timeout alone.
             var settledStart: Date? = nil
             for _ in 0..<30 {
                 if Task.isCancelled { return }
@@ -744,6 +751,7 @@ struct CameraScreen: View {
         }
     }
 
+    /// Shutter tapped in the locked view: the only path that captures and opens the editor.
     private func captureNow() {
         guard phase == .ready, !camera.isCapturing, shot == nil else { return }
         pendingCapture?.cancel()
@@ -753,6 +761,7 @@ struct CameraScreen: View {
         takePhoto()
     }
 
+    /// Reset/retry arrow in the locked view: zoom back out and frame the same box again.
     private func retryLock() {
         pendingCapture?.cancel()
         pendingCapture = nil
@@ -781,6 +790,8 @@ struct CameraScreen: View {
         withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
             phase = .idle
             targetReady = false
+            recommendedZoom = 1
+            targetConfidence = 0.5
             sceneAnalysis = nil
             zoomSettled = false
             stripZoom = 1
@@ -793,7 +804,9 @@ struct CameraScreen: View {
 
     private func takePhoto() {
         guard !camera.isCapturing, shot == nil, !captureInProgress else { return }
+        // Hide overlays immediately so nothing flashes before the editor appears.
         captureInProgress = true
+        // Stop any in-flight auto-capture/zoom task so capture cannot re-trigger.
         pendingCapture?.cancel()
         pendingCapture = nil
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()

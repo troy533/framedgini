@@ -339,6 +339,7 @@ struct AISceneAnalysis: Codable, Hashable {
     var mood: String
     var subjects: [SceneSubject]
     var smartCrop: NormalizedRect
+    var targetConfidence: Double
     var aspect: String
     var zoom: Double
     var tips: [String]
@@ -355,6 +356,7 @@ struct AISceneAnalysis: Codable, Hashable {
         mood: String = "",
         subjects: [SceneSubject] = [],
         smartCrop: NormalizedRect = .center,
+        targetConfidence: Double = 0.5,
         aspect: String = "3:4",
         zoom: Double = 1,
         tips: [String] = [],
@@ -370,6 +372,7 @@ struct AISceneAnalysis: Codable, Hashable {
         self.mood = mood
         self.subjects = subjects
         self.smartCrop = smartCrop
+        self.targetConfidence = targetConfidence
         self.aspect = aspect
         self.zoom = zoom
         self.tips = tips
@@ -394,7 +397,7 @@ struct AISceneAnalysis: Codable, Hashable {
 
 extension AISceneAnalysis {
     enum CodingKeys: String, CodingKey {
-        case summary, lighting, mood, subjects, smartCrop, aspect, zoom, tips, coachNote
+        case summary, lighting, mood, subjects, smartCrop, targetConfidence, aspect, zoom, tips, coachNote
         case recipe, caption, tags, locationMood, shotNote
     }
 
@@ -408,6 +411,7 @@ extension AISceneAnalysis {
             mood: (try? c.decode(String.self, forKey: .mood)) ?? "",
             subjects: (try? c.decode([SceneSubject].self, forKey: .subjects)) ?? [],
             smartCrop: (try? c.decode(NormalizedRect.self, forKey: .smartCrop)) ?? .center,
+            targetConfidence: min(1, max(0, (try? c.decode(Double.self, forKey: .targetConfidence)) ?? 0.5)),
             aspect: (try? c.decode(String.self, forKey: .aspect)) ?? "3:4",
             zoom: (try? c.decode(Double.self, forKey: .zoom)) ?? 1,
             tips: tips.filter { !$0.isEmpty },

@@ -4,6 +4,36 @@ import Vision
 /// Local, offline framing suggestion using the Vision framework.
 /// Uses face detection first, then attention/objectness saliency as fallback.
 enum VisionFraming {
+    /// Compact, subject-sized box used for the yellow sizing rectangle.
+    /// Keeps the detected crop tight so punch-in zoom has a useful range.
+    static func compactTargetRect(from crop: CGRect) -> CGRect {
+        let bounds = CGRect(x: 0.06, y: 0.16, width: 0.88, height: 0.66)
+        let clamped = crop.intersection(bounds)
+        let isNull = clamped.isNull
+        var w = isNull ? 0.20 : clamped.width
+        var h = isNull ? 0.12 : clamped.height
+        let maxW: CGFloat = 0.30
+        let maxH: CGFloat = 0.12
+        if w > maxW || h > maxH {
+            let scale = min(maxW / max(w, 0.001), maxH / max(h, 0.001))
+            w *= scale
+            h *= scale
+        }
+        w = min(max(w, 0.16), maxW)
+        h = min(max(h, 0.11), maxH)
+        let cx = isNull ? 0.5 : clamped.midX
+        let cy = isNull ? 0.48 : clamped.midY
+        let x = min(max(cx - w / 2, 0.03), 0.97 - w)
+        let y = min(max(cy - h / 2, 0.16), 0.84 - h)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// Recommended punch-in zoom for a compact target rect.
+    static func recommendedZoom(for rect: CGRect) -> CGFloat {
+        let tightest = min(rect.width, rect.height)
+        return min(CGFloat(10), max(CGFloat(1), CGFloat(0.94) / max(CGFloat(0.1), tightest)))
+    }
+
     /// Returns a normalized (top-left origin) framing rect around faces or the main salient subject.
     static func suggestedRect(for image: UIImage, aspectLock: Bool) -> CGRect? {
         if let faceRect = faceRect(for: image, aspectLock: aspectLock) {
