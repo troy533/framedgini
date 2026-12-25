@@ -142,7 +142,7 @@ struct CameraScreen: View {
                 .ignoresSafeArea()
             }
 
-            if camera.isAuthorized && !camera.permissionDenied {
+            if camera.isAuthorized && !camera.permissionDenied && shot == nil {
                 cameraHUD(topInset: topInset)
                 phaseLayers(size: size, topInset: topInset)
             }
@@ -183,13 +183,17 @@ struct CameraScreen: View {
 
     @ViewBuilder
     private func phaseLayers(size: CGSize, topInset: CGFloat) -> some View {
-        switch phase {
-        case .idle:
-            idleLayer
-        case .target:
-            targetLayer(topInset: topInset)
-        case .ready:
-            readyLayer
+        if shot != nil {
+            EmptyView()
+        } else {
+            switch phase {
+            case .idle:
+                idleLayer
+            case .target:
+                targetLayer(topInset: topInset)
+            case .ready:
+                readyLayer
+            }
         }
     }
 
@@ -750,11 +754,11 @@ struct CameraScreen: View {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             guard !Task.isCancelled else { return }
-            let shouldCapture = await MainActor.run { aimIsAligned && zoomSettled && phase == .ready && !camera.isCapturing }
+            let shouldCapture = await MainActor.run { aimIsAligned && zoomSettled && phase == .ready && shot == nil && !camera.isCapturing }
             guard shouldCapture else { return }
             await MainActor.run {
                 pendingCapture = nil
-                guard phase == .ready, !camera.isCapturing else { return }
+                guard phase == .ready, !camera.isCapturing, shot == nil else { return }
                 takePhoto()
             }
         }
@@ -762,7 +766,7 @@ struct CameraScreen: View {
 
     /// Shutter tapped in the locked view: the only path that captures and opens the editor.
     private func captureNow() {
-        guard phase == .ready, !camera.isCapturing else { return }
+        guard phase == .ready, !camera.isCapturing, shot == nil else { return }
         pendingCapture?.cancel()
         pendingCapture = nil
         stripZoom = camera.zoomLevel
@@ -809,7 +813,7 @@ struct CameraScreen: View {
     }
 
     private func takePhoto() {
-        guard !camera.isCapturing else { return }
+        guard !camera.isCapturing, shot == nil else { return }
         // Stop any in-flight auto-capture/zoom task so capture cannot re-trigger.
         pendingCapture?.cancel()
         pendingCapture = nil
@@ -820,6 +824,8 @@ struct CameraScreen: View {
                 return
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+            pendingCapture?.cancel()
+            pendingCapture = nil
             shot = captured
         }
     }
