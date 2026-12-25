@@ -6,10 +6,11 @@ import UIKit
 struct LooksPanel: View {
     @Binding var edit: EditSettings
     let thumbnails: [FilmLook: UIImage]
+    var fallbackImage: UIImage = UIImage()
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 ForEach([FilmLook.original, .cine, .honey, .sienna, .arc], id: \.self) { look in
                     Button {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
@@ -18,30 +19,27 @@ struct LooksPanel: View {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     } label: {
                         VStack(spacing: 6) {
-                            if let thumb = thumbnails[look] {
-                                Image(uiImage: thumb)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 72, height: 72)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(edit.look == look ? Theme.yellow : Color.clear, lineWidth: 2)
-                                    )
-                            } else {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color.white.opacity(0.1))
-                                    .frame(width: 72, height: 72)
-                            }
+                            Image(uiImage: thumbnails[look] ?? thumbnails[.original] ?? fallbackImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 72, height: 72)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(edit.look == look ? Theme.yellow : Color.clear, lineWidth: 2)
+                                )
                             Text(look.name)
                                 .font(Theme.rounded(10, weight: .heavy))
                                 .foregroundStyle(edit.look == look ? Theme.yellow : Color.white.opacity(0.7))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(width: 76)
                         }
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
         }
     }
 }
