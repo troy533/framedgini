@@ -201,19 +201,20 @@ struct TargetBoxOverlay: View {
                     .frame(width: 10, height: 10)
                     .position(x: box.midX, y: box.midY)
 
-                cornerHandle(at: CGPoint(x: box.maxX, y: box.maxY))
+                cornerHandle(at: CGPoint(x: box.maxX, y: box.maxY), canvas: CGSize(width: w, height: h))
             }
             .frame(width: w, height: h, alignment: .topLeading)
         }
         .ignoresSafeArea()
     }
 
-    private func cornerHandle(at point: CGPoint) -> some View {
+    private func cornerHandle(at point: CGPoint, canvas: CGSize) -> some View {
         Circle()
             .fill(accent)
             .frame(width: 24, height: 24)
             .overlay(Circle().stroke(Color.white, lineWidth: 2))
-            .position(point)
+            .padding(10)
+            .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
@@ -227,8 +228,8 @@ struct TargetBoxOverlay: View {
                         let high: CGFloat = 0.98
                         let minX = start.rect.minX
                         let minY = start.rect.minY
-                        let maxX = max(min(high, start.rect.maxX + dx / max(1, UIScreen.main.bounds.width)), minX + minSize)
-                        let maxY = max(min(high, start.rect.maxY + dy / max(1, UIScreen.main.bounds.height)), minY + minSize)
+                        let maxX = max(min(high, start.rect.maxX + dx / max(1, canvas.width)), minX + minSize)
+                        let maxY = max(min(high, start.rect.maxY + dy / max(1, canvas.height)), minY + minSize)
                         rect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
                     }
                     .onEnded { _ in
@@ -236,6 +237,7 @@ struct TargetBoxOverlay: View {
                         onRelease?()
                     }
             )
+            .position(point)
     }
 }
 
