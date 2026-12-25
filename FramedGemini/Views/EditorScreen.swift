@@ -9,7 +9,6 @@ struct EditorScreen: View {
 
     @State private var shot: CapturedShot
 
-    @State private var baseMode: BaseMode = .framed
     @State private var edit: EditSettings
     @State private var previewImage: UIImage?
     @State private var lookThumbnails: [FilmLook: UIImage] = [:]
@@ -22,13 +21,6 @@ struct EditorScreen: View {
     @State private var undoStack: [EditSettings] = []
     @State private var redoStack: [EditSettings] = []
     @State private var isUndoing = false
-
-    enum BaseMode: String, CaseIterable, Identifiable, Hashable {
-        case framed = "Framed"
-        case full = "Full"
-
-        var id: String { rawValue }
-    }
 
     enum EditorTab: String, CaseIterable, Identifiable {
         case looks = "Looks"
@@ -56,14 +48,12 @@ struct EditorScreen: View {
     }
 
     private struct RenderKey: Hashable {
-        let mode: BaseMode
         let settings: EditSettings
         let width: Int
         let shotID: UUID
     }
 
     private struct ThumbKey: Hashable {
-        let mode: BaseMode
         let width: Int
         let shotID: UUID
     }
@@ -76,7 +66,7 @@ struct EditorScreen: View {
     }
 
     private var baseImage: UIImage {
-        baseMode == .framed ? shot.framedImage : shot.fullImage
+        shot.framedImage
     }
 
     var body: some View {
@@ -110,10 +100,10 @@ struct EditorScreen: View {
             if undoStack.count > 40 { undoStack.removeFirst() }
             redoStack.removeAll()
         }
-        .task(id: RenderKey(mode: baseMode, settings: edit, width: Int(baseImage.size.width), shotID: shot.id)) {
+        .task(id: RenderKey(settings: edit, width: Int(baseImage.size.width), shotID: shot.id)) {
             await renderPreview()
         }
-        .task(id: ThumbKey(mode: baseMode, width: Int(baseImage.size.width), shotID: shot.id)) {
+        .task(id: ThumbKey(width: Int(baseImage.size.width), shotID: shot.id)) {
             await renderThumbnails()
         }
         .sheet(item: $activeSheet) { sheet in
@@ -191,10 +181,6 @@ struct EditorScreen: View {
 
             Spacer(minLength: 4)
 
-            baseModeToggle
-
-            Spacer(minLength: 4)
-
             Button {
                 activeSheet = .ai
             } label: {
@@ -235,35 +221,6 @@ struct EditorScreen: View {
         .padding(.top, 4)
     }
 
-    private var baseModeToggle: some View {
-        HStack(spacing: 2) {
-            ForEach(BaseMode.allCases) { mode in
-                Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        baseMode = mode
-                    }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                } label: {
-                    Text(mode.rawValue)
-                        .font(Theme.rounded(11, weight: .heavy))
-                        .foregroundStyle(baseMode == mode ? Color.black : Color.white.opacity(0.8))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background {
-                            if baseMode == mode {
-                                Capsule().fill(Theme.yellow)
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(mode.rawValue)
-                .accessibilityAddTraits(baseMode == mode ? .isSelected : [])
-            }
-        }
-        .padding(3)
-        .glassCapsule()
-    }
-
     // MARK: - Preview
 
     private var previewArea: some View {
@@ -272,16 +229,11 @@ struct EditorScreen: View {
                 .fill(Color.white)
                 .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
 
-            if let previewImage {
-                Image(uiImage: previewImage)
-                    .resizable()
-                    .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                    .padding(12)
-            } else {
-                ProgressView()
-                    .tint(Theme.creamInk)
-            }
+            Image(uiImage: previewImage ?? baseImage)
+                .resizable()
+                .scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                .padding(12)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
@@ -296,7 +248,7 @@ struct EditorScreen: View {
             Group {
                 switch activeTab {
                 case .looks:
-                    LooksPanel(edit: $edit, thumbnails: lookThumbnails)
+                    LooksPanel(edit: $edit, thumbnails: lookThumbnails, fallbackImage: baseImage)
                 case .adjust:
                     AdjustPanel(adjustments: $edit.adjustments)
                 case .effects:
@@ -344,26 +296,28 @@ struct EditorScreen: View {
     }
 
     private var bottomActions: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 dismiss()
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 42, height: 42)
                     .glass(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Delete")
 
+            Spacer(minLength: 2)
+
             Button {
                 undo()
             } label: {
                 Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(undoStack.isEmpty ? Color.white.opacity(0.35) : .white)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 38, height: 38)
                     .glass(Circle())
             }
             .buttonStyle(.plain)
@@ -374,25 +328,27 @@ struct EditorScreen: View {
                 redo()
             } label: {
                 Image(systemName: "arrow.uturn.forward")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(redoStack.isEmpty ? Color.white.opacity(0.35) : .white)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 38, height: 38)
                     .glass(Circle())
             }
             .buttonStyle(.plain)
             .disabled(redoStack.isEmpty)
             .accessibilityLabel("Redo")
 
-            Spacer()
+            Spacer(minLength: 2)
 
             Button {
                 saveOriginal()
             } label: {
                 Text("Save Original")
-                    .font(Theme.rounded(12, weight: .heavy))
+                    .font(Theme.rounded(11, weight: .heavy))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 10)
                     .glassCapsule()
             }
             .buttonStyle(.plain)
@@ -401,7 +357,7 @@ struct EditorScreen: View {
             Button {
                 saveSelected()
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     if isSaving {
                         ProgressView()
                             .progressViewStyle(.circular)
@@ -409,22 +365,24 @@ struct EditorScreen: View {
                             .scaleEffect(0.8)
                     } else {
                         Image(systemName: "arrow.down.to.line")
-                            .font(.system(size: 13, weight: .heavy))
+                            .font(.system(size: 12, weight: .heavy))
                     }
                     Text("Save")
-                        .font(Theme.rounded(16, weight: .heavy))
+                        .font(Theme.rounded(15, weight: .heavy))
+                        .lineLimit(1)
                 }
                 .foregroundStyle(.black)
-                .padding(.horizontal, 30)
-                .padding(.vertical, 13)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
                 .background(Capsule().fill(Theme.yellow))
+                .fixedSize(horizontal: true, vertical: false)
                 .shadow(color: Theme.yellow.opacity(0.35), radius: 12, y: 4)
             }
             .buttonStyle(.plain)
             .disabled(isSaving)
             .accessibilityLabel("Save photo")
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 14)
         .padding(.top, 4)
         .padding(.bottom, 12)
     }
@@ -620,7 +578,6 @@ struct EditorScreen: View {
             aspect: shot.aspect,
             captureDate: shot.captureDate
         )
-        baseMode = .framed
         pendingLog = nil
         showToast("Smart crop applied")
     }
@@ -640,7 +597,6 @@ struct EditorScreen: View {
         next.look = edit.look
         next.date = date
         edit = next
-        baseMode = .framed
         pendingLog = nil
         lookThumbnails = [:]
         previewImage = nil
@@ -666,7 +622,6 @@ struct EditorScreen: View {
         var next = edit
         next.date = date
         edit = next
-        baseMode = .framed
         pendingLog = nil
         showToast("Reframe applied")
     }
@@ -691,7 +646,6 @@ struct EditorScreen: View {
                     aspect: shot.aspect,
                     captureDate: shot.captureDate
                 )
-                baseMode = .framed
                 appliedSomething = true
             }
         }
