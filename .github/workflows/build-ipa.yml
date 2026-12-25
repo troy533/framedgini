@@ -24,7 +24,7 @@ jobs:
 
       - name: Generate app icon assets
         run: |
-          python3 -m pip install --user --quiet Pillow
+          python3 -m pip install --user --break-system-packages --quiet Pillow
           python3 scripts/generate_app_icon.py
 
       - name: Generate Xcode project
