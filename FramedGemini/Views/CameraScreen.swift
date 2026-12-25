@@ -154,7 +154,7 @@ struct CameraScreen: View {
                 permissionCard
             }
 
-            if camera.timerCountdown > 0 {
+            if camera.timerCountdown > 0 && !captureInProgress {
                 Text("\(camera.timerCountdown)")
                     .font(.system(size: 96, weight: .black, design: .rounded))
                     .foregroundStyle(.white)
@@ -164,7 +164,7 @@ struct CameraScreen: View {
             }
         }
         .overlay(alignment: .top) {
-            if let toast {
+            if let toast && !captureInProgress {
                 Text(toast)
                     .font(Theme.rounded(13, weight: .bold))
                     .foregroundStyle(.white)
