@@ -10,6 +10,16 @@ enum CameraAspectRatio: String, CaseIterable, Identifiable, Codable, Hashable {
 
     var id: String { rawValue }
 
+    /// Width / height ratio for cropping captured photos.
+    var ratio: CGFloat {
+        switch self {
+        case .portrait34: return 3.0 / 4.0
+        case .landscape43: return 4.0 / 3.0
+        case .square: return 1
+        case .wide: return 16.0 / 9.0
+        }
+    }
+
     static func parse(_ text: String) -> CameraAspectRatio? {
         let normalized = text.lowercased().replacingOccurrences(of: " ", with: "")
         for aspect in CameraAspectRatio.allCases {
