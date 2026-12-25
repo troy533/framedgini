@@ -23,6 +23,7 @@ struct CameraScreen: View {
     @State private var analysisRequestTask: Task<Void, Never>?
     @State private var analysisSessionID = UUID()
     @State private var framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
+    @State private var pendingCapture: Task<Void, Never>?
     @State private var aspect: CameraAspectRatio = .portrait34
     @State private var shutterFlash = false
     @State private var shot: CapturedShot?
@@ -451,11 +452,7 @@ struct CameraScreen: View {
                     if phase == .idle {
                         startScan()
                     } else if phase == .target {
-                        if targetReady {
-                            lockOnSubject()
-                        } else {
-                            showToast("Scanning scene…")
-                        }
+                        captureFramed()
                     } else if phase == .ready {
                         takePhoto()
                     }
@@ -610,7 +607,39 @@ struct CameraScreen: View {
         camera.setZoom(zoom)
     }
 
+    /// Shutter pressed while the yellow frame is on screen: lock the frame, punch in on the
+    /// framed area, then take the photo in the same press.
+    private func captureFramed() {
+        guard phase == .target else { return }
+        guard targetReady else {
+            showToast("Scanning scene…")
+            return
+        }
+        guard pendingCapture == nil, !camera.isCapturing else { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        analysisRequestTask?.cancel()
+        analysisRequestTask = nil
+        framingRect = targetRect
+        if let analysis = sceneAnalysis {
+            aspect = analysis.cameraAspect
+        }
+        let span = max(targetRect.width, targetRect.height)
+        let zoom = min(CGFloat(10), max(CGFloat(1), CGFloat(0.92) / max(CGFloat(0.2), span)))
+        camera.setZoom(zoom)
+        pendingCapture = Task {
+            try? await Task.sleep(for: .seconds(0.55))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                pendingCapture = nil
+                guard phase == .target else { return }
+                takePhoto()
+            }
+        }
+    }
+
     private func resetToIdle() {
+        pendingCapture?.cancel()
+        pendingCapture = nil
         analysisSessionID = UUID()
         analysisRequestTask?.cancel()
         analysisRequestTask = nil
