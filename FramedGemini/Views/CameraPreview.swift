@@ -28,8 +28,8 @@ struct CameraPreview: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            if let connection = videoPreviewLayer.connection, connection.isVideoOrientationSupported {
-                connection.videoOrientation = .portrait
+            if let connection = videoPreviewLayer.connection, connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
             }
         }
     }
