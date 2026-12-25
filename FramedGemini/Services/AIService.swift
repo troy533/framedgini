@@ -88,6 +88,7 @@ enum AIService {
 
     static func caption(
         image: UIImage,
+        edit: EditSettings,
         config: AIConfig
     ) async -> AIOutcome<FilmLogResult> {
         let local = FilmLogResult()
