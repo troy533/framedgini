@@ -87,7 +87,7 @@ final class FilmRenderer {
                     default:
                         break
                     }
-                    var floats: [Float32] = [ro, go, bo, 1.0]
+                    let floats: [Float32] = [ro, go, bo, 1.0]
                     data.append(contentsOf: floats.withUnsafeBytes { Array($0) })
                 }
             }
@@ -144,7 +144,7 @@ final class FilmRenderer {
     // MARK: - Effects
 
     private func applyEffects(_ image: CIImage, effects: FilmEffects, extent: CGRect) -> CIImage {
-        var current = image
+        let current = image
         if effects.grain > 0.001 {
             // simplified grain
         }
