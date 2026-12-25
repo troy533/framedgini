@@ -31,7 +31,7 @@ enum VisionFraming {
     /// Recommended punch-in zoom for a compact target rect.
     static func recommendedZoom(for rect: CGRect) -> CGFloat {
         let tightest = min(rect.width, rect.height)
-        return min(CGFloat(10), max(CGFloat(1), CGFloat(0.94) / max(CGFloat(0.1), tightest)))
+        return max(CGFloat(1), CGFloat(0.94) / max(CGFloat(0.1), tightest))
     }
 
     /// Returns a normalized (top-left origin) framing rect around faces or the main salient subject.

@@ -169,16 +169,17 @@ final class CameraController: NSObject, ObservableObject {
 
     // MARK: - Controls
 
-    /// Device zoom limits, clamped to a sane configured maximum.
+    /// App-configured upper bound for camera zoom.
+    var configuredMaxZoom: CGFloat = 10
+
+    /// Device zoom limits, clamped to the configured maximum.
     var minZoomFactor: CGFloat {
-        max(device?.minAvailableVideoZoomFactor ?? 1, 0.5)
+        device?.minAvailableVideoZoomFactor ?? 1
     }
 
     var maxZoomFactor: CGFloat {
-        guard let device else { return 10 }
-        let formatMax = device.activeFormat.videoMaxZoomFactor
-        let deviceMax = device.maxAvailableVideoZoomFactor
-        return min(min(formatMax, deviceMax), 10)
+        guard let device else { return configuredMaxZoom }
+        return min(configuredMaxZoom, device.activeFormat.videoMaxZoomFactor)
     }
 
     func setZoom(_ level: CGFloat) {

@@ -25,8 +25,8 @@ struct CameraScreen: View {
     @State private var analysisRequestTask: Task<Void, Never>?
     @State private var analysisSessionID = UUID()
     @State private var framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
-    @State private var lockedTargetCenter = CGPoint(x: 0.5, y: 0.48)
-    @State private var lockedTargetRect = CGRect(x: 0.40, y: 0.43, width: 0.20, height: 0.12)
+    @State private var lockedScreenAnchor = CGPoint(x: 0.5, y: 0.48)
+    @State private var lockedNormalizedRect = CGRect(x: 0.40, y: 0.43, width: 0.20, height: 0.12)
     @State private var pendingCapture: Task<Void, Never>?
     @State private var captureInProgress = false
     @State private var zoomSettled = false
@@ -250,9 +250,13 @@ struct CameraScreen: View {
 
     private var readyLayer: some View {
         ZStack {
+            // Frozen yellow rectangle: locked coordinates, separate non-zoomed overlay layer.
+            // It never moves with the camera; only the "+" reticle follows the viewfinder.
+            FixedTargetBox(rect: lockedNormalizedRect, accent: Theme.yellow)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
             // Zoom/alignment state: show only the "+" reticle and alignment ring.
-            // The yellow sizing rectangle is cleared here so it cannot stay stuck
-            // as a giant center-screen box covering the reticle.
             ZStack {
                 AlignmentRing(progress: aimProgress, aligned: aimIsAligned, accent: Theme.emerald)
                 if aimIsAligned {
@@ -549,7 +553,7 @@ struct CameraScreen: View {
     /// Anchor used for the aiming guidance: the live yellow box while sizing,
     /// and the user-sized box center captured at lock time while locked.
     private var aimTargetCenter: CGPoint {
-        phase == .ready ? lockedTargetCenter : CGPoint(x: targetRect.midX, y: targetRect.midY)
+        phase == .ready ? lockedScreenAnchor : CGPoint(x: targetRect.midX, y: targetRect.midY)
     }
 
     private var aimZoom: CGFloat {
@@ -661,7 +665,7 @@ struct CameraScreen: View {
 
     private func punchInZoom(for rect: CGRect) -> CGFloat {
         let tightest = min(rect.width, rect.height)
-        return min(CGFloat(10), max(CGFloat(1), CGFloat(0.94) / max(CGFloat(0.1), tightest)))
+        return max(CGFloat(1), CGFloat(0.94) / max(CGFloat(0.1), tightest))
     }
 
     /// Releases the yellow frame: the HUD collapses, the camera punches in on the boxed
@@ -678,9 +682,9 @@ struct CameraScreen: View {
         // The camera itself zooms in, so the captured frame is the locked view.
         framingRect = CGRect(x: 0, y: 0, width: 1, height: 1)
         let lockedCenter = CGPoint(x: targetRect.midX, y: targetRect.midY)
-        lockedTargetCenter = lockedCenter
+        lockedScreenAnchor = lockedCenter
         // Anchor the fixed target box coordinates at lock time; never re-project later.
-        lockedTargetRect = targetRect
+        lockedNormalizedRect = targetRect
         // Anchor focus and exposure to the user-sized box, not to background contrast.
         camera.focusAndExpose(at: lockedCenter)
         let rawZoom = recommendedZoom > 1 ? recommendedZoom : punchInZoom(for: targetRect)
