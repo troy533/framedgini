@@ -585,7 +585,7 @@ struct CameraScreen: View {
         case .idle:
             return "Tap + to scan a new scene"
         case .target:
-            return "Size the frame. It locks when you let go."
+            return "Size the frame."
         case .ready:
             if aimIsAligned { return "Aligned. Hold steady." }
             return "Align the + with the frame."
@@ -838,7 +838,7 @@ struct CameraScreen: View {
                 .font(.system(size: 30, weight: .semibold))
                 .foregroundStyle(Theme.yellow)
             Text("Camera access is off")
-                .font(.system(size: 20, weight: .bold))
+                .font(Theme.serif(20, weight: .bold))
                 .foregroundStyle(Theme.creamInk)
             Text("Enable the camera in Settings to frame your shot.")
                 .font(Theme.sans(14, weight: .medium))

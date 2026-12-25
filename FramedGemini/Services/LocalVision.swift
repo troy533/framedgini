@@ -160,11 +160,12 @@ enum LocalVision {
         if (try? handler.perform([rectangles])) != nil {
             rects.append(contentsOf: (rectangles.results ?? []).map { topLeft(fromVision: $0.boundingBox) })
         }
-        return rects
-            .filter { rect in
-                let area = Double(rect.width * rect.height)
-                return area > 0.008 && area < 0.92
-            }
+        let filtered = rects.filter { rect in
+            let area = Double(rect.width * rect.height)
+            return area > 0.004 && area < 0.98
+        }
+        let chosen = filtered.isEmpty ? rects : filtered
+        return chosen
             .sorted { ($0.width * $0.height) > ($1.width * $1.height) }
     }
 
