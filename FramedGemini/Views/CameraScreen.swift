@@ -24,14 +24,19 @@ struct CameraScreen: View {
     @State private var analysisSessionID = UUID()
     @State private var framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
     @State private var pendingCapture: Task<Void, Never>?
+    @State private var zoomSettled = false
+    @State private var stripZoom: CGFloat = 1
     @State private var aspect: CameraAspectRatio = .portrait34
     @State private var shutterFlash = false
     @State private var shot: CapturedShot?
     @State private var toast: String?
     @State private var toastTask: Task<Void, Never>?
     @State private var showSettings = false
+    @State private var showCoach = false
     @State private var pickerItem: PhotosPickerItem?
     @State private var importedShot: CapturedShot?
+
+    private let zoomPresets: [CGFloat] = [0.5, 1.0, 2.0, 4.0, 8.0]
 
     var body: some View {
         GeometryReader { geo in
@@ -59,6 +64,17 @@ struct CameraScreen: View {
         .sheet(isPresented: $showSettings) {
             SettingsSheet()
                 .environmentObject(settings)
+        }
+        .sheet(isPresented: $showCoach) {
+            CoachPanel(
+                image: camera.liveFrame ?? UIImage(),
+                framingRect: framingRect,
+                viewAspect: viewAspect,
+                horizonLevel: camera.horizonLevel,
+                onApply: { _ in showCoach = false }
+            )
+            .environmentObject(settings)
+            .presentationDetents([.medium])
         }
         .onChange(of: pickerItem) { _, newItem in
             guard let newItem else { return }
@@ -203,6 +219,11 @@ struct CameraScreen: View {
 
     private func targetLayer(topInset: CGFloat) -> some View {
         ZStack {
+            GridLines()
+                .stroke(Color.white.opacity(0.16), lineWidth: 0.8)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
             TargetBoxOverlay(
                 rect: $targetRect,
                 aligned: isCenterAligned,
@@ -210,112 +231,70 @@ struct CameraScreen: View {
                 onRelease: handleTargetRelease
             )
             .ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                HStack {
-                    Button {
-                        cancelScan()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .glass(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Cancel scan")
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, max(16, topInset + 8))
-
-                Spacer()
-
-                VStack(spacing: 8) {
-                    if targetReady && isCenterAligned {
-                        Button {
-                            lockOnSubject()
-                        } label: {
-                            Text("Release to lock")
-                                .font(Theme.rounded(11, weight: .heavy))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(Capsule().fill(Theme.yellow))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Lock frame")
-                    }
-                    Text(targetReady ? "Size the frame. It locks when you let go." : "Scanning scene…")
-                        .font(Theme.rounded(13, weight: .bold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .glassCapsule()
-                        .allowsHitTesting(false)
-                }
-                .padding(.bottom, 190)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
     private var readyLayer: some View {
         ZStack {
-            CenterAimReticle(inside: true, accent: Theme.emerald)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-
-            VStack(spacing: 16) {
-                Spacer()
-                Text("Ready to shoot")
-                    .font(Theme.rounded(13, weight: .heavy))
-                    .foregroundStyle(Theme.emerald)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .glassCapsule()
+            if zoomSettled {
+                CenterAimReticle(inside: true, accent: Theme.emerald)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.scale(scale: 0.7).combined(with: .opacity))
             }
-            .padding(.bottom, 90)
         }
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: zoomSettled)
     }
 
     private func cameraHUD(topInset: CGFloat) -> some View {
-        VStack(spacing: 0) {
+        let effectiveZoom: CGFloat = phase == .ready ? stripZoom : camera.zoomLevel
+        let nearPreset = zoomPresets.contains { abs(effectiveZoom - $0) < 0.25 }
+
+        return VStack(spacing: 0) {
             HStack(spacing: 10) {
-                if phase != .idle {
+                if phase == .ready {
                     Button {
-                        cancelScan()
+                        camera.toggleTimer()
                     } label: {
-                        Image(systemName: "xmark")
+                        Image(systemName: "timer")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(camera.timerOn ? Theme.yellow : .white)
+                            .frame(width: 40, height: 40)
+                            .glass(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Timer")
+
+                    Button {
+                        showCoach = true
+                    } label: {
+                        Image(systemName: "person.crop.circle")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 40, height: 40)
                             .glass(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Cancel framing")
-                }
-
-                Menu {
-                    ForEach(CameraAspectRatio.allCases) { ratio in
-                        Button {
-                            aspect = ratio
-                        } label: {
-                            Text(ratio.rawValue)
+                    .accessibilityLabel("Coach")
+                } else {
+                    Menu {
+                        ForEach(CameraAspectRatio.allCases) { ratio in
+                            Button {
+                                aspect = ratio
+                            } label: {
+                                Text(ratio.rawValue)
+                            }
                         }
+                    } label: {
+                        Text(aspect.rawValue)
+                            .font(Theme.rounded(13, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .glassCapsule()
                     }
-                } label: {
-                    Text(aspect.rawValue)
-                        .font(Theme.rounded(13, weight: .heavy))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .glassCapsule()
-                }
 
-                if phase != .ready {
                     Button {
                         camera.toggleFlash()
                     } label: {
@@ -339,10 +318,9 @@ struct CameraScreen: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Timer")
-                }
 
-                if phase != .ready {
                     Spacer(minLength: 4)
+
                     Menu {
                         Button("Settings") { showSettings = true }
                     } label: {
@@ -360,28 +338,19 @@ struct CameraScreen: View {
 
             Spacer()
 
-            if phase == .ready {
-                Text("\(camera.zoomLevel, specifier: "%.1f")x")
-                    .font(Theme.rounded(12, weight: .heavy))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(Theme.yellow))
-                    .padding(.bottom, 8)
-            }
-
             HStack(spacing: 8) {
-                ForEach([0.5, 1.0, 2.0, 4.0, 8.0], id: \.self) { value in
+                ForEach(zoomPresets, id: \.self) { value in
                     Button {
-                        camera.setZoom(CGFloat(value))
+                        guard phase != .ready else { return }
+                        camera.setZoom(value)
                     } label: {
-                        Text(value == 0.5 ? ".5x" : "\(Int(value))x")
+                        Text(zoomLabel(value))
                             .font(Theme.rounded(12, weight: .heavy))
-                            .foregroundStyle(abs(camera.zoomLevel - CGFloat(value)) < 0.01 ? Color.black : Color.white)
+                            .foregroundStyle(abs(effectiveZoom - value) < 0.25 ? Color.black : Color.white)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
                             .background {
-                                if abs(camera.zoomLevel - CGFloat(value)) < 0.01 {
+                                if abs(effectiveZoom - value) < 0.25 {
                                     Capsule().fill(Theme.yellow)
                                 } else {
                                     Capsule().fill(Color.white.opacity(0.12))
@@ -389,8 +358,22 @@ struct CameraScreen: View {
                             }
                     }
                     .buttonStyle(.plain)
+                    .disabled(phase == .ready)
                 }
+
+                if !nearPreset {
+                    Text(zoomLabel(effectiveZoom))
+                        .font(Theme.rounded(12, weight: .heavy))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Theme.yellow))
+                        .contentTransition(.numericText())
+                        .accessibilityLabel("Zoom \(zoomLabel(effectiveZoom))")
+                }
+
                 Spacer(minLength: 8)
+
                 Button {
                     camera.switchCamera()
                 } label: {
@@ -406,34 +389,17 @@ struct CameraScreen: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
 
-            if phase == .idle {
-                Text("Tap + to scan a new scene")
+            if phase != .ready {
+                Text(phase == .idle ? "Tap + to scan a new scene" : "Size the frame. It locks when you let go.")
                     .font(Theme.rounded(13, weight: .bold))
                     .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .glassCapsule()
                     .padding(.bottom, 8)
                     .allowsHitTesting(false)
-            }
-
-            if phase == .ready {
-                HStack {
-                    Spacer()
-                    Button {
-                        cancelScan()
-                    } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .glass(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Retry scan")
-                }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 4)
+                    .contentTransition(.opacity)
             }
 
             HStack(spacing: 18) {
@@ -449,13 +415,7 @@ struct CameraScreen: View {
                 Spacer()
 
                 Button {
-                    if phase == .idle {
-                        startScan()
-                    } else if phase == .target {
-                        captureFramed()
-                    } else if phase == .ready {
-                        takePhoto()
-                    }
+                    handleShutter()
                 } label: {
                     ZStack {
                         Circle()
@@ -466,7 +426,7 @@ struct CameraScreen: View {
                             Circle()
                                 .fill(Color.white)
                                 .frame(width: 64, height: 64)
-                                .scaleEffect(camera.isCapturing ? 0.86 : 1)
+                                .scaleEffect(camera.isCapturing ? 0.86 : 0.92)
                         } else if phase == .target && targetReady {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 30, weight: .bold))
@@ -481,32 +441,92 @@ struct CameraScreen: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(phase == .target && !targetReady)
-                .accessibilityLabel(phase == .ready ? "Take photo" : (phase == .target ? "Lock frame" : "Scan scene"))
+                .accessibilityLabel(shutterLabel)
 
                 Spacer()
 
                 Button {
-                    if phase == .idle {
-                        startScan()
-                    } else if phase == .ready {
-                        startScan()
-                    } else {
-                        showToast("Finish framing first")
-                    }
+                    handleBottomRight()
                 } label: {
-                    Image(systemName: "sparkles")
+                    bottomRightIcon
                         .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(Theme.yellow)
+                        .foregroundStyle(bottomRightTint)
                         .frame(width: 52, height: 52)
                         .glass(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("AI scan")
+                .accessibilityLabel(bottomRightLabel)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 22)
         }
         .allowsHitTesting(true)
+    }
+
+    private var shutterLabel: String {
+        switch phase {
+        case .idle: return "Scan scene"
+        case .target: return "Lock frame and take photo"
+        case .ready: return "Take photo"
+        }
+    }
+
+    private var bottomRightIcon: Image {
+        switch phase {
+        case .idle:
+            return Image(systemName: "sparkles")
+        case .target:
+            return Image(systemName: "xmark")
+        case .ready:
+            return Image(systemName: zoomSettled ? "arrow.counterclockwise" : "xmark")
+        }
+    }
+
+    private var bottomRightTint: Color {
+        phase == .idle ? Theme.yellow : Color.white
+    }
+
+    private var bottomRightLabel: String {
+        switch phase {
+        case .idle: return "AI scan"
+        case .target: return "Cancel framing"
+        case .ready: return zoomSettled ? "Reset and retry" : "Cancel lock"
+        }
+    }
+
+    private func handleBottomRight() {
+        switch phase {
+        case .idle:
+            startScan()
+        case .target:
+            cancelScan()
+        case .ready:
+            if zoomSettled {
+                retryLock()
+            } else {
+                cancelScan()
+            }
+        }
+    }
+
+    private func handleShutter() {
+        switch phase {
+        case .idle:
+            startScan()
+        case .target:
+            lockOnSubject()
+        case .ready:
+            captureNow()
+        }
+    }
+
+    private func zoomLabel(_ value: CGFloat) -> String {
+        if value <= 0.55 { return ".5x" }
+        let rounded = (value * 10).rounded() / 10
+        if abs(rounded - rounded.rounded()) < 0.01 {
+            return "\(Int(rounded.rounded()))x"
+        }
+        return String(format: "%.1fx", Double(rounded))
     }
 
     private var isCenterAligned: Bool {
@@ -591,49 +611,85 @@ struct CameraScreen: View {
         lockOnSubject()
     }
 
-    private func lockOnSubject() {
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        analysisRequestTask?.cancel()
-        analysisRequestTask = nil
-        framingRect = targetRect
-        if let analysis = sceneAnalysis {
-            aspect = analysis.cameraAspect
-        }
-        let span = max(targetRect.width, targetRect.height)
-        let zoom = min(CGFloat(10), max(CGFloat(1), CGFloat(0.92) / max(CGFloat(0.2), span)))
-        withAnimation(.spring(response: 0.45, dampingFraction: 0.84)) {
-            phase = .ready
-        }
-        camera.setZoom(zoom)
+    private func punchInZoom(for rect: CGRect) -> CGFloat {
+        let tightest = min(rect.width, rect.height)
+        return min(CGFloat(10), max(CGFloat(1), CGFloat(0.92) / max(CGFloat(0.1), tightest)))
     }
 
-    /// Shutter pressed while the yellow frame is on screen: lock the frame, punch in on the
-    /// framed area, then take the photo in the same press.
-    private func captureFramed() {
-        guard phase == .target else { return }
-        guard targetReady else {
-            showToast("Scanning scene…")
-            return
-        }
+    /// Releases the yellow frame: the HUD collapses, the camera punches in on the boxed
+    /// subject, the zoom strip shifts to the locked zoom, then the photo is taken and the
+    /// editor opens in the same flow. X and the reset arrow cancel or retry at any point.
+    private func lockOnSubject() {
+        guard phase == .target, targetReady else { return }
         guard pendingCapture == nil, !camera.isCapturing else { return }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         analysisRequestTask?.cancel()
         analysisRequestTask = nil
-        framingRect = targetRect
+
+        // The camera itself zooms in, so the captured frame is the locked view.
+        framingRect = CGRect(x: 0, y: 0, width: 1, height: 1)
         if let analysis = sceneAnalysis {
             aspect = analysis.cameraAspect
         }
-        let span = max(targetRect.width, targetRect.height)
-        let zoom = min(CGFloat(10), max(CGFloat(1), CGFloat(0.92) / max(CGFloat(0.2), span)))
-        camera.setZoom(zoom)
+        let targetZoom = punchInZoom(for: targetRect)
+
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.84)) {
+            phase = .ready
+            zoomSettled = false
+            stripZoom = 1
+        }
+        camera.setZoom(targetZoom)
+
         pendingCapture = Task {
-            try? await Task.sleep(for: .seconds(0.55))
+            let steps = 18
+            for step in 1...steps {
+                if Task.isCancelled { return }
+                let t = CGFloat(step) / CGFloat(steps)
+                let eased = t * t * (3 - 2 * t)
+                let value = 1 + (targetZoom - 1) * eased
+                await MainActor.run {
+                    stripZoom = value
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                stripZoom = targetZoom
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                    zoomSettled = true
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(900))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 pendingCapture = nil
-                guard phase == .target else { return }
+                guard phase == .ready else { return }
                 takePhoto()
             }
+        }
+    }
+
+    /// Shutter pressed in the locked view: take the photo right away.
+    private func captureNow() {
+        guard phase == .ready else { return }
+        pendingCapture?.cancel()
+        pendingCapture = nil
+        stripZoom = camera.zoomLevel
+        zoomSettled = true
+        takePhoto()
+    }
+
+    /// Reset/retry arrow in the locked view: zoom back out and frame the same box again.
+    private func retryLock() {
+        pendingCapture?.cancel()
+        pendingCapture = nil
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        camera.setZoom(1)
+        framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+            phase = .target
+            zoomSettled = false
+            stripZoom = 1
         }
     }
 
@@ -649,6 +705,8 @@ struct CameraScreen: View {
             phase = .idle
             targetReady = false
             sceneAnalysis = nil
+            zoomSettled = false
+            stripZoom = 1
         }
     }
 
