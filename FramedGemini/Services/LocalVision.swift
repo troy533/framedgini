@@ -141,7 +141,7 @@ enum LocalVision {
         if (try? handler.perform([attention])) != nil {
             if let observation = attention.results?.first,
                let objects = observation.salientObjects {
-                rects = objects.map { topLeft(fromVision: $0.boundingBox) }
+                rects.append(contentsOf: objects.map { topLeft(fromVision: $0.boundingBox) })
             }
         }
         if rects.isEmpty {
@@ -149,9 +149,16 @@ enum LocalVision {
             if (try? handler.perform([objectness])) != nil {
                 if let observation = objectness.results?.first,
                    let objects = observation.salientObjects {
-                    rects = objects.map { topLeft(fromVision: $0.boundingBox) }
+                    rects.append(contentsOf: objects.map { topLeft(fromVision: $0.boundingBox) })
                 }
             }
+        }
+        let rectangles = VNDetectRectanglesRequest()
+        rectangles.minimumAspectRatio = 0.2
+        rectangles.maximumAspectRatio = 5.0
+        rectangles.minimumSize = 0.05
+        if (try? handler.perform([rectangles])) != nil {
+            rects.append(contentsOf: (rectangles.results ?? []).map { topLeft(fromVision: $0.boundingBox) })
         }
         return rects
             .filter { rect in
@@ -172,6 +179,17 @@ enum LocalVision {
     }
 
     // MARK: - Subject helpers
+
+    /// Original (unexpanded) subject rect used for zoom calculation.
+    static func primarySubjectOriginalRect(for image: UIImage) -> CGRect? {
+        let signals = signals(for: image)
+        if !signals.faces.isEmpty {
+            var union = signals.faces[0]
+            for face in signals.faces.dropFirst() { union = union.union(face) }
+            return union
+        }
+        return signals.saliency.first
+    }
 
     /// Union of the detected faces, or the largest salient object expanded into a useful frame.
     static func primarySubjectRect(for image: UIImage, aspectLock: Bool = false) -> CGRect? {
@@ -226,7 +244,6 @@ enum LocalVision {
         var horizontal = ""
         if dy < -0.12 { vertical = "upper" } else if dy > 0.12 { vertical = "lower" }
         if dx < -0.12 { horizontal = "left" } else if dx > 0.12 { horizontal = "right" }
-        let joined = [vertical, horizontal].filter { !$0.isEmpty }.joined(separator: " ")
         return joined.isEmpty ? "center" : joined
     }
 }

@@ -26,8 +26,9 @@ enum VisionFraming {
             cx = min(max(crop.midX.isFinite ? crop.midX : bounds.midX, bounds.minX), bounds.maxX)
             cy = min(max(crop.midY.isFinite ? crop.midY : bounds.minY, bounds.minY), bounds.maxY)
         }
-        let maxW: CGFloat = 0.30
-        let maxH: CGFloat = 0.12
+        // Keep the compact box proportional to the detected subject instead of one fixed size.
+        let maxW = min(CGFloat(0.30), max(CGFloat(0.18), w * 0.85))
+        let maxH = min(CGFloat(0.20), max(CGFloat(0.11), h * 0.85))
         if w > maxW || h > maxH {
             let scale = min(maxW / max(w, 0.001), maxH / max(h, 0.001))
             w *= scale
@@ -41,9 +42,12 @@ enum VisionFraming {
     }
 
     /// Recommended punch-in zoom for a compact target rect.
+    /// Dynamic zoom: make the detected subject fill ~45% of the frame.
+    /// subjectSize is the larger side of the subject's normalized bounding box.
     static func recommendedZoom(for rect: CGRect) -> CGFloat {
-        let tightest = min(rect.width, rect.height)
-        return max(CGFloat(1), CGFloat(0.94) / max(CGFloat(0.1), tightest))
+        let subjectSize = max(rect.width, rect.height)
+        let desiredFill: CGFloat = 0.45
+        return max(CGFloat(1), desiredFill / max(CGFloat(0.05), subjectSize))
     }
 
     /// Returns a normalized (top-left origin) framing rect around faces or the main salient subject.

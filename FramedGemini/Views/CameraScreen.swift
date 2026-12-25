@@ -641,8 +641,13 @@ struct CameraScreen: View {
                 sceneAnalysis = outcome.value
                 analysisStage = outcome.value.primaryTip
                 targetConfidence = outcome.value.targetConfidence
-                let box = detectedTargetRect(from: outcome.value.smartCrop.cgRect)
-                recommendedZoom = VisionFraming.recommendedZoom(for: box)
+                let subjectRect = outcome.value.smartCrop.cgRect
+                guard outcome.value.targetConfidence >= 0.4 else {
+                    showToast("No clear subject. Keep scanning.")
+                    return
+                }
+                let box = detectedTargetRect(from: subjectRect)
+                recommendedZoom = CGFloat(outcome.value.zoom)
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
                     targetRect = box
                     targetReady = true
@@ -687,7 +692,7 @@ struct CameraScreen: View {
         lockedNormalizedRect = targetRect
         // Anchor focus and exposure to the user-sized box, not to background contrast.
         camera.focusAndExpose(at: lockedCenter)
-        let rawZoom = recommendedZoom > 1 ? recommendedZoom : punchInZoom(for: targetRect)
+        let rawZoom = recommendedZoom > 1 ? recommendedZoom : 1
         let targetZoom = min(camera.maxZoomFactor, max(camera.minZoomFactor, rawZoom))
 
         withAnimation(.spring(response: 0.4, dampingFraction: 0.84)) {
