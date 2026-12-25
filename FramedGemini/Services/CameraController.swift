@@ -183,9 +183,6 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     func setZoom(_ level: CGFloat) {
-        DispatchQueue.main.async { [weak self] in
-            self?.zoomLevel = level
-        }
         sessionQueue.async { [weak self] in
             guard let self, let device = self.device else { return }
             do {
@@ -195,6 +192,9 @@ final class CameraController: NSObject, ObservableObject {
                 let minZoom = self.minZoomFactor
                 let target = max(minZoom, min(level, maxZoom))
                 device.ramp(toVideoZoomFactor: target, withRate: 12)
+                DispatchQueue.main.async { [weak self] in
+                    self?.zoomLevel = target
+                }
             } catch {
                 self.report(error.localizedDescription)
             }

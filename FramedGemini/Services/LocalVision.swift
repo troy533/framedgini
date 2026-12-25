@@ -135,38 +135,49 @@ enum LocalVision {
         let upright = image.normalizedUp()
         guard let cg = upright.cgImage else { return [] }
 
-        var rects: [CGRect] = []
+        var salientRects: [CGRect] = []
         let attention = VNGenerateAttentionBasedSaliencyImageRequest()
         let handler = VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:])
         if (try? handler.perform([attention])) != nil {
             if let observation = attention.results?.first,
                let objects = observation.salientObjects {
-                rects.append(contentsOf: objects.map { topLeft(fromVision: $0.boundingBox) })
+                salientRects.append(contentsOf: objects.map { topLeft(fromVision: $0.boundingBox) })
             }
         }
-        if rects.isEmpty {
+        var validSalientRects = salientRects.filter(isUsableSubjectRect)
+        if validSalientRects.isEmpty {
             let objectness = VNGenerateObjectnessBasedSaliencyImageRequest()
             if (try? handler.perform([objectness])) != nil {
                 if let observation = objectness.results?.first,
                    let objects = observation.salientObjects {
-                    rects.append(contentsOf: objects.map { topLeft(fromVision: $0.boundingBox) })
+                    salientRects.append(contentsOf: objects.map { topLeft(fromVision: $0.boundingBox) })
                 }
             }
+            validSalientRects = salientRects.filter(isUsableSubjectRect)
         }
+
+        if !validSalientRects.isEmpty {
+            return validSalientRects.sorted { ($0.width * $0.height) > ($1.width * $1.height) }
+        }
+
         let rectangles = VNDetectRectanglesRequest()
         rectangles.minimumAspectRatio = 0.2
         rectangles.maximumAspectRatio = 5.0
         rectangles.minimumSize = 0.05
+        var rectangleRects: [CGRect] = []
         if (try? handler.perform([rectangles])) != nil {
-            rects.append(contentsOf: (rectangles.results ?? []).map { topLeft(fromVision: $0.boundingBox) })
+            rectangleRects = (rectangles.results ?? []).map { topLeft(fromVision: $0.boundingBox) }
         }
-        let filtered = rects.filter { rect in
-            let area = Double(rect.width * rect.height)
-            return area > 0.004 && area < 0.98
-        }
-        let chosen = filtered.isEmpty ? rects : filtered
-        return chosen
+        return rectangleRects
+            .filter(isUsableSubjectRect)
             .sorted { ($0.width * $0.height) > ($1.width * $1.height) }
+    }
+
+    private static func isUsableSubjectRect(_ rect: CGRect) -> Bool {
+        let area = rect.width * rect.height
+        return rect.minX.isFinite && rect.minY.isFinite
+            && rect.width.isFinite && rect.height.isFinite
+            && area > 0.004 && area < 0.98
     }
 
     /// Converts a Vision bottom-left normalized rect into a top-left normalized rect.
@@ -183,7 +194,10 @@ enum LocalVision {
 
     /// Original (unexpanded) subject rect used for zoom calculation.
     static func primarySubjectOriginalRect(for image: UIImage) -> CGRect? {
-        let signals = signals(for: image)
+        primarySubjectOriginalRect(from: signals(for: image))
+    }
+
+    static func primarySubjectOriginalRect(from signals: LocalSceneSignals) -> CGRect? {
         if !signals.faces.isEmpty {
             var union = signals.faces[0]
             for face in signals.faces.dropFirst() { union = union.union(face) }

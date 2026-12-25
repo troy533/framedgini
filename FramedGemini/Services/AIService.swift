@@ -15,16 +15,23 @@ enum AIService {
     ) async -> AIOutcome<AISceneAnalysis> {
         // Silent on-device Vision fallback: pick the best subject/composition box.
         var local = AISceneAnalysis(summary: "Scene analyzed.", targetConfidence: 0.25)
-        if let image, let rect = VisionFraming.suggestedRect(for: image, aspectLock: false) {
-            local.smartCrop = NormalizedRect(rect)
-            local.targetConfidence = 0.85
-            let subjectForZoom = LocalVision.primarySubjectOriginalRect(for: image) ?? rect
-            local.zoom = Double(VisionFraming.recommendedZoom(for: subjectForZoom))
-        } else {
-            // No clear subject: do not fall back to a dummy center rectangle.
-            local.smartCrop = .full
-            local.targetConfidence = 0.25
-            local.zoom = 1
+        if let image {
+            let signals = LocalVision.signals(for: image)
+            if let rect = VisionFraming.suggestedRect(
+                from: signals,
+                imageAspect: image.size.width / max(1, image.size.height),
+                aspectLock: false
+            ) {
+                local.smartCrop = NormalizedRect(rect)
+                local.targetConfidence = 0.85
+                let subjectForZoom = LocalVision.primarySubjectOriginalRect(from: signals) ?? rect
+                local.zoom = Double(VisionFraming.recommendedZoom(for: subjectForZoom))
+            } else {
+                // No clear subject: do not fall back to a dummy center rectangle.
+                local.smartCrop = .full
+                local.targetConfidence = 0.25
+                local.zoom = 1
+            }
         }
         guard image != nil, config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
