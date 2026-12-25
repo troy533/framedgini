@@ -65,10 +65,25 @@ enum AimGuidanceState {
         return CGVector(dx: dx, dy: dy)
     }
 
+    /// Distance from the reticle center to the target, in units of view width.
+    static func distance(target: CGPoint, zoom: CGFloat, viewAspect: CGFloat) -> CGFloat {
+        let o = offset(target: target, zoom: zoom, viewAspect: viewAspect)
+        return hypot(o.dx, o.dy)
+    }
+
     /// True when the target sits inside the center reticle ring.
     static func isAligned(target: CGPoint, zoom: CGFloat, viewAspect: CGFloat, tolerance: CGFloat = 0.075) -> Bool {
-        let o = offset(target: target, zoom: zoom, viewAspect: viewAspect)
-        return hypot(o.dx, o.dy) < tolerance
+        distance(target: target, zoom: zoom, viewAspect: viewAspect) < tolerance
+    }
+
+    /// Alignment progress for the reticle ring: 0 when far, 1 when aligned.
+    static func closeness(target: CGPoint, zoom: CGFloat, viewAspect: CGFloat) -> CGFloat {
+        let d = distance(target: target, zoom: zoom, viewAspect: viewAspect)
+        let tolerance: CGFloat = 0.075
+        if d <= tolerance { return 1 }
+        let far: CGFloat = 0.42
+        let span = max(0.0001, far - tolerance)
+        return max(0, min(1, 1 - (d - tolerance) / span))
     }
 
     /// Dominant axis toward the target. Nil when aligned.
@@ -79,6 +94,29 @@ enum AimGuidanceState {
             return o.dx >= 0 ? .right : .left
         }
         return o.dy >= 0 ? .down : .up
+    }
+}
+
+/// Thin ring around the center reticle that fills as the target gets closer.
+/// It completes in emerald when the green "+" is aligned with the target.
+struct AlignmentRing: View {
+    let progress: CGFloat
+    let aligned: Bool
+    let accent: Color
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.20), lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: max(0.002, min(1, progress)))
+                .stroke(aligned ? accent : Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 76, height: 76)
+        .animation(.easeOut(duration: 0.18), value: progress)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -107,15 +145,14 @@ struct EdgeAimChevron: View {
 }
 
 /// Live aiming guidance for the sizing and lock phases. It tracks the target center
-/// relative to the center reticle, shows one directional chevron toward the target, and
-/// shows a plain "Move left/right/up/down" cue. When the reticle lines up with the target
-/// it confirms with "Aligned" and a green pulse ring. No background detections are drawn.
+/// relative to the center reticle and draws one subtle chevron near the edge toward the
+/// target. There is no badge over the viewfinder; the plain "Move left/right/up/down"
+/// text lives in the bottom hint capsule. No background detections are drawn.
 struct AimGuidanceOverlay: View {
     let targetCenter: CGPoint
     let zoom: CGFloat
     let viewAspect: CGFloat
     var accent: Color = Theme.yellow
-    var alignedAccent: Color = Theme.emerald
     var active: Bool = true
 
     var body: some View {
@@ -125,47 +162,20 @@ struct AimGuidanceOverlay: View {
             let center = CGPoint(x: w / 2, y: h / 2)
             let offset = AimGuidanceState.offset(target: targetCenter, zoom: zoom, viewAspect: viewAspect)
             let aligned = AimGuidanceState.isAligned(target: targetCenter, zoom: zoom, viewAspect: viewAspect)
-            let direction = AimGuidanceState.direction(target: targetCenter, zoom: zoom, viewAspect: viewAspect)
 
-            if active {
-                ZStack {
-                    if !aligned {
-                        let length = max(0.0001, hypot(offset.dx, offset.dy))
-                        let radius = min(w, h) * 0.40
-                        let pos = CGPoint(
-                            x: center.x + offset.dx / length * radius,
-                            y: center.y + offset.dy / length * radius
-                        )
-                        EdgeAimChevron(angle: atan2(offset.dy, offset.dx), accent: accent)
-                            .position(pos)
-                            .transition(.opacity)
-                    }
-
-                    HStack(spacing: 6) {
-                        if aligned {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(alignedAccent)
-                            Text("Aligned")
-                                .foregroundStyle(.white)
-                        } else if let direction {
-                            Image(systemName: direction.icon)
-                                .foregroundStyle(accent)
-                            Text(direction.label)
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .font(Theme.rounded(12, weight: .heavy))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .glassCapsule()
-                    .position(x: center.x, y: center.y - 78)
-                    .opacity(aligned || direction != nil ? 1 : 0)
-                }
-                .frame(width: w, height: h)
-                .animation(.spring(response: 0.28, dampingFraction: 0.82), value: aligned)
-                .animation(.easeOut(duration: 0.2), value: direction)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            if active && !aligned {
+                let length = max(0.0001, hypot(offset.dx, offset.dy))
+                let radius = min(w, h) * 0.40
+                let pos = CGPoint(
+                    x: center.x + offset.dx / length * radius,
+                    y: center.y + offset.dy / length * radius
+                )
+                EdgeAimChevron(angle: atan2(offset.dy, offset.dx), accent: accent)
+                    .position(pos)
+                    .frame(width: w, height: h)
+                    .animation(.easeOut(duration: 0.2), value: aligned)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .ignoresSafeArea()
