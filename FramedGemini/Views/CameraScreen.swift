@@ -24,7 +24,7 @@ struct CameraScreen: View {
     @State private var analysisSessionID = UUID()
     @State private var framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
     @State private var lockedTargetCenter = CGPoint(x: 0.5, y: 0.48)
-    @State private var pendingZoomTask: Task<Void, Never>?
+    @State private var pendingCapture: Task<Void, Never>?
     @State private var zoomSettled = false
     @State private var stripZoom: CGFloat = 1
     @State private var aspect: CameraAspectRatio = .portrait34
@@ -233,6 +233,11 @@ struct CameraScreen: View {
                 active: targetReady
             )
             .ignoresSafeArea()
+
+            CenterAimReticle(inside: false, accent: Theme.yellow)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
 
             TargetBoxOverlay(
                 rect: $targetRect,
@@ -690,7 +695,7 @@ struct CameraScreen: View {
     /// The photo is taken only when the user taps the shutter in the locked view.
     private func lockOnSubject() {
         guard phase == .target, targetReady else { return }
-        guard pendingZoomTask == nil, !camera.isCapturing else { return }
+        guard pendingCapture == nil, !camera.isCapturing else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         analysisRequestTask?.cancel()
         analysisRequestTask = nil
@@ -710,8 +715,7 @@ struct CameraScreen: View {
         }
         camera.setZoom(targetZoom)
 
-        // Drives only the zoom readout and the reset icon. No capture timer, no auto shot.
-        pendingZoomTask = Task {
+        pendingCapture = Task {
             let steps = 14
             for step in 1...steps {
                 if Task.isCancelled { return }
@@ -727,10 +731,33 @@ struct CameraScreen: View {
             await MainActor.run {
                 guard phase == .ready else { return }
                 stripZoom = targetZoom
-                pendingZoomTask = nil
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                     zoomSettled = true
                 }
+            }
+
+            // Brief settle so the frame is sharp, then auto-capture only when aligned.
+            var settledStart: Date? = nil
+            for _ in 0..<20 {
+                if Task.isCancelled { return }
+                let aligned = await MainActor.run { aimIsAligned }
+                if aligned {
+                    if settledStart == nil { settledStart = Date() }
+                    if let start = settledStart, Date().timeIntervalSince(start) >= 0.6 {
+                        break
+                    }
+                } else {
+                    settledStart = nil
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard !Task.isCancelled else { return }
+            let shouldCapture = await MainActor.run { aimIsAligned && phase == .ready && !camera.isCapturing }
+            guard shouldCapture else { return }
+            await MainActor.run {
+                pendingCapture = nil
+                guard phase == .ready, !camera.isCapturing else { return }
+                takePhoto()
             }
         }
     }
@@ -738,8 +765,8 @@ struct CameraScreen: View {
     /// Shutter tapped in the locked view: the only path that captures and opens the editor.
     private func captureNow() {
         guard phase == .ready, !camera.isCapturing else { return }
-        pendingZoomTask?.cancel()
-        pendingZoomTask = nil
+        pendingCapture?.cancel()
+        pendingCapture = nil
         stripZoom = camera.zoomLevel
         zoomSettled = true
         takePhoto()
@@ -747,8 +774,8 @@ struct CameraScreen: View {
 
     /// Reset/retry arrow in the locked view: zoom back out and frame the same box again.
     private func retryLock() {
-        pendingZoomTask?.cancel()
-        pendingZoomTask = nil
+        pendingCapture?.cancel()
+        pendingCapture = nil
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         camera.setZoom(1)
         camera.focusAndExpose(at: CGPoint(x: targetRect.midX, y: targetRect.midY))
@@ -761,8 +788,8 @@ struct CameraScreen: View {
     }
 
     private func resetToIdle() {
-        pendingZoomTask?.cancel()
-        pendingZoomTask = nil
+        pendingCapture?.cancel()
+        pendingCapture = nil
         analysisSessionID = UUID()
         analysisRequestTask?.cancel()
         analysisRequestTask = nil

@@ -13,11 +13,16 @@ enum AIService {
         imageAspect: CGFloat = 0.75,
         cacheKey: String? = nil
     ) async -> AIOutcome<AISceneAnalysis> {
-        let local = AISceneAnalysis(summary: "Scene analyzed.")
+        // Silent on-device Vision fallback: pick the best subject/composition box.
+        var local = AISceneAnalysis(summary: "Scene analyzed.")
+        if let image, let rect = VisionFraming.suggestedRect(for: image, aspectLock: false) {
+            local.smartCrop = NormalizedRect(rect)
+        }
         guard image != nil, config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
+        // Gemini path keeps the on-device crop as the candidate until a live call exists.
         return AIOutcome(value: local, usedOffline: true, note: nil)
     }
 
@@ -83,7 +88,6 @@ enum AIService {
 
     static func caption(
         image: UIImage,
-        edit: EditSettings,
         config: AIConfig
     ) async -> AIOutcome<FilmLogResult> {
         let local = FilmLogResult()

@@ -218,6 +218,7 @@ struct TargetBoxOverlay: View {
                 cornerHandle(at: CGPoint(x: box.maxX, y: box.maxY), canvas: CGSize(width: w, height: h))
             }
             .frame(width: w, height: h, alignment: .topLeading)
+            .allowsHitTesting(false)
         }
         .ignoresSafeArea()
     }
@@ -252,5 +253,6 @@ struct TargetBoxOverlay: View {
                     }
             )
             .position(point)
+            .allowsHitTesting(true)
     }
 }
