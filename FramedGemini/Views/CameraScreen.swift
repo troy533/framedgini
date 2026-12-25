@@ -16,7 +16,7 @@ struct CameraScreen: View {
 
     @State private var phase: CameraPhase = .idle
     @State private var viewAspect: CGFloat = 9.0 / 19.5
-    @State private var targetRect = CGRect(x: 0.22, y: 0.26, width: 0.56, height: 0.44)
+    @State private var targetRect = CGRect(x: 0.34, y: 0.38, width: 0.32, height: 0.24)
     @State private var targetReady = false
     @State private var sceneAnalysis: AISceneAnalysis?
     @State private var analysisStage = "Scanning scene…"
@@ -27,7 +27,6 @@ struct CameraScreen: View {
     @State private var zoomSettled = false
     @State private var stripZoom: CGFloat = 1
     @State private var aspect: CameraAspectRatio = .portrait34
-    @State private var shutterFlash = false
     @State private var shot: CapturedShot?
     @State private var toast: String?
     @State private var toastTask: Task<Void, Never>?
@@ -151,12 +150,6 @@ struct CameraScreen: View {
                     .background(Color.black.opacity(0.28))
                     .allowsHitTesting(false)
             }
-        }
-        .overlay {
-            Color.white
-                .opacity(shutterFlash ? 0.85 : 0)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
         }
         .overlay(alignment: .top) {
             if let toast {
@@ -422,20 +415,11 @@ struct CameraScreen: View {
                             .fill(Color.white.opacity(0.16))
                             .frame(width: 82, height: 82)
                             .overlay(Circle().stroke(phase == .ready ? Theme.emerald : Theme.yellow, lineWidth: 3))
-                        if phase == .ready {
-                            Circle()
-                                .fill(Color.white)
-                                .frame(width: 64, height: 64)
-                                .scaleEffect(camera.isCapturing ? 0.86 : 0.92)
-                        } else if phase == .target && targetReady {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 30, weight: .bold))
-                                .foregroundStyle(Theme.yellow)
-                        } else {
-                            Image(systemName: "plus")
-                                .font(.system(size: 30, weight: .bold))
-                                .foregroundStyle(Theme.yellow)
-                        }
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 64, height: 64)
+                            .scaleEffect(camera.isCapturing ? 0.86 : 1)
+                            .opacity(phase == .target && !targetReady ? 0.55 : 1)
                     }
                     .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
                 }
@@ -549,7 +533,7 @@ struct CameraScreen: View {
             targetReady = false
             sceneAnalysis = nil
             analysisStage = "Scanning scene…"
-            targetRect = CGRect(x: 0.22, y: 0.26, width: 0.56, height: 0.44)
+            targetRect = CGRect(x: 0.34, y: 0.38, width: 0.32, height: 0.24)
         }
 
         let config = AIConfig(settings: settings)
@@ -589,17 +573,26 @@ struct CameraScreen: View {
     }
 
     private func detectedTargetRect(from crop: CGRect) -> CGRect {
-        let bounds = CGRect(x: 0.04, y: 0.14, width: 0.92, height: 0.72)
+        // Compact, subject-sized box: keep the detected crop tight and never
+        // let it grow into a tall near-full-screen frame.
+        let bounds = CGRect(x: 0.06, y: 0.16, width: 0.88, height: 0.66)
         let clamped = crop.intersection(bounds)
         let isNull = clamped.isNull
-        var w = isNull ? 0.5 : clamped.width
-        var h = isNull ? 0.42 : clamped.height
-        w = min(max(w, 0.3), 0.86)
-        h = min(max(h, 0.26), 0.7)
+        var w = isNull ? 0.32 : clamped.width
+        var h = isNull ? 0.24 : clamped.height
+        let maxW: CGFloat = 0.5
+        let maxH: CGFloat = 0.42
+        if w > maxW || h > maxH {
+            let scale = min(maxW / max(w, 0.001), maxH / max(h, 0.001))
+            w *= scale
+            h *= scale
+        }
+        w = min(max(w, 0.16), maxW)
+        h = min(max(h, 0.13), maxH)
         let cx = isNull ? 0.5 : clamped.midX
         let cy = isNull ? 0.48 : clamped.midY
         let x = min(max(cx - w / 2, 0.03), 0.97 - w)
-        let y = min(max(cy - h / 2, 0.14), 0.86 - h)
+        let y = min(max(cy - h / 2, 0.16), 0.84 - h)
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
@@ -613,7 +606,7 @@ struct CameraScreen: View {
 
     private func punchInZoom(for rect: CGRect) -> CGFloat {
         let tightest = min(rect.width, rect.height)
-        return min(CGFloat(10), max(CGFloat(1), CGFloat(0.92) / max(CGFloat(0.1), tightest)))
+        return min(CGFloat(10), max(CGFloat(1), CGFloat(0.95) / max(CGFloat(0.1), tightest)))
     }
 
     /// Releases the yellow frame: the HUD collapses, the camera punches in on the boxed
@@ -641,7 +634,7 @@ struct CameraScreen: View {
         camera.setZoom(targetZoom)
 
         pendingCapture = Task {
-            let steps = 18
+            let steps = 14
             for step in 1...steps {
                 if Task.isCancelled { return }
                 let t = CGFloat(step) / CGFloat(steps)
@@ -650,7 +643,7 @@ struct CameraScreen: View {
                 await MainActor.run {
                     stripZoom = value
                 }
-                try? await Task.sleep(for: .milliseconds(50))
+                try? await Task.sleep(for: .milliseconds(45))
             }
             guard !Task.isCancelled else { return }
             await MainActor.run {
@@ -659,7 +652,7 @@ struct CameraScreen: View {
                     zoomSettled = true
                 }
             }
-            try? await Task.sleep(for: .milliseconds(900))
+            try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 pendingCapture = nil
@@ -717,13 +710,7 @@ struct CameraScreen: View {
     private func takePhoto() {
         guard !camera.isCapturing else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        withAnimation(.easeOut(duration: 0.10)) {
-            shutterFlash = true
-        }
         camera.capturePhoto(framingRect: framingRect, viewAspect: viewAspect, aspect: aspect) { captured in
-            withAnimation(.easeOut(duration: 0.26)) {
-                shutterFlash = false
-            }
             guard let captured else {
                 showToast("Capture failed. Try again.")
                 return
