@@ -1,1 +1,872 @@
-"import SwiftUI\nimport PhotosUI\nimport UIKit\n\n/// Main camera screen.\nstruct CameraScreen: View {\n    @EnvironmentObject private var settings: SettingsStore\n    @EnvironmentObject private var camera: CameraController\n    @Environment(\\.scenePhase) private var scenePhase\n\n    enum CameraPhase {\n        case idle\n        case target\n        case ready\n    }\n\n    @State private var phase: CameraPhase = .idle\n    @State private var viewAspect: CGFloat = 9.0 / 19.5\n    @State private var targetRect = CGRect(x: 0.40, y: 0.43, width: 0.20, height: 0.12)\n    @State private var targetReady = false\n    @State private var sceneAnalysis: AISceneAnalysis?\n    @State private var analysisStage = \"Scanning scene\u2026\"\n    @State private var analysisRequestTask: Task<Void, Never>?\n    @State private var analysisSessionID = UUID()\n    @State private var framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)\n    @State private var lockedTargetCenter = CGPoint(x: 0.5, y: 0.48)\n    @State private var lockedTargetRect = CGRect(x: 0.40, y: 0.43, width: 0.20, height: 0.12)\n    @State private var pendingCapture: Task<Void, Never>?\n    @State private var zoomSettled = false\n    @State private var stripZoom: CGFloat = 1\n    @State private var aspect: CameraAspectRatio = .portrait34\n    @State private var shot: CapturedShot?\n    @State private var toast: String?\n    @State private var toastTask: Task<Void, Never>?\n    @State private var showSettings = false\n    @State private var showCoach = false\n    @State private var pickerItem: PhotosPickerItem?\n    @State private var importedShot: CapturedShot?\n\n    private let zoomPresets: [CGFloat] = [0.5, 1.0, 2.0, 4.0, 8.0]\n\n    var body: some View {\n        GeometryReader { geo in\n            let size = geo.size\n            let topInset = geo.safeAreaInsets.top\n            cameraContent(size: size, topInset: topInset)\n                .ignoresSafeArea()\n                .onAppear {\n                    viewAspect = size.width / max(1, size.height)\n                }\n                .onChange(of: size) { _, newSize in\n                    viewAspect = newSize.width / max(1, newSize.height)\n                }\n        }\n        .fullScreenCover(item: $shot, onDismiss: {\n            resetToIdle()\n        }) { captured in\n            EditorScreen(shot: captured)\n                .environmentObject(settings)\n        }\n        .fullScreenCover(item: $importedShot) { captured in\n            EditorScreen(shot: captured)\n                .environmentObject(settings)\n        }\n        .sheet(isPresented: $showSettings) {\n            SettingsSheet()\n                .environmentObject(settings)\n        }\n        .sheet(isPresented: $showCoach) {\n            CoachPanel(\n                image: camera.liveFrame ?? UIImage(),\n                framingRect: framingRect,\n                viewAspect: viewAspect,\n                horizonLevel: camera.horizonLevel,\n                onApply: { _ in showCoach = false }\n            )\n            .environmentObject(settings)\n            .presentationDetents([.medium])\n        }\n        .onChange(of: pickerItem) { _, newItem in\n            guard let newItem else { return }\n            Task {\n                if let data = try? await newItem.loadTransferable(type: Data.self),\n                   let image = UIImage(data: data) {\n                    await MainActor.run {\n                        let fixed = image.normalizedUp()\n                        importedShot = CapturedShot(\n                            fullImage: fixed,\n                            framedImage: fixed,\n                            framingRect: CGRect(x: 0, y: 0, width: 1, height: 1),\n                            viewAspect: fixed.size.width / max(1, fixed.size.height),\n                            aspect: .portrait34,\n                            captureDate: Date()\n                        )\n                    }\n                }\n            }\n        }\n        .onAppear {\n            camera.prepareForCamera()\n        }\n        .onDisappear {\n            cancelScan()\n            camera.stop()\n        }\n        .onChange(of: scenePhase) { _, newPhase in\n            switch newPhase {\n            case .active:\n                if camera.isAuthorized {\n                    camera.prepareForCamera()\n                }\n            case .background:\n                cancelScan()\n                camera.stop()\n            default:\n                break\n            }\n        }\n        .onChange(of: aimIsAligned) { _, aligned in\n            if aligned {\n                UIImpactFeedbackGenerator(style: .rigid).impactOccurred()\n            }\n        }\n    }\n\n    @ViewBuilder\n    private func cameraContent(size: CGSize, topInset: CGFloat) -> some View {\n        ZStack {\n            Color.black.ignoresSafeArea()\n\n            if camera.isAuthorized {\n                CameraPreview(session: camera.session, onLayerReady: { layer in\n                    camera.attachPreviewLayer(layer)\n                })\n                    .ignoresSafeArea()\n            } else {\n                LinearGradient(\n                    colors: [Color(red: 0.12, green: 0.10, blue: 0.08), .black],\n                    startPoint: .top,\n                    endPoint: .bottom\n                )\n                .ignoresSafeArea()\n            }\n\n            if camera.isAuthorized && !camera.permissionDenied {\n                cameraHUD(topInset: topInset)\n                phaseLayers(size: size, topInset: topInset)\n            }\n\n            if camera.permissionDenied {\n                permissionCard\n            }\n\n            if camera.timerCountdown > 0 {\n                Text(\"\\(camera.timerCountdown)\")\n                    .font(.system(size: 96, weight: .black, design: .rounded))\n                    .foregroundStyle(.white)\n                    .frame(maxWidth: .infinity, maxHeight: .infinity)\n                    .background(Color.black.opacity(0.28))\n                    .allowsHitTesting(false)\n            }\n        }\n        .overlay(alignment: .top) {\n            if let toast {\n                Text(toast)\n                    .font(Theme.rounded(13, weight: .bold))\n                    .foregroundStyle(.white)\n                    .padding(.horizontal, 16)\n                    .padding(.vertical, 10)\n                    .glassCapsule()\n                    .padding(.top, topHUDClearance(for: topInset) + 96)\n                    .transition(.move(edge: .top).combined(with: .opacity))\n                    .allowsHitTesting(false)\n            }\n        }\n        .animation(.spring(response: 0.3, dampingFraction: 0.84), value: toast)\n    }\n\n    private func topHUDClearance(for safeTop: CGFloat) -> CGFloat {\n        let resolvedTop = safeTop > 0 ? safeTop : 44\n        return resolvedTop + 18\n    }\n\n    @ViewBuilder\n    private func phaseLayers(size: CGSize, topInset: CGFloat) -> some View {\n        switch phase {\n        case .idle:\n            idleLayer\n        case .target:\n            targetLayer(topInset: topInset)\n        case .ready:\n            readyLayer\n        }\n    }\n\n    private var idleLayer: some View {\n        ZStack {\n            GridLines()\n                .stroke(Color.white.opacity(0.16), lineWidth: 0.8)\n                .ignoresSafeArea()\n                .allowsHitTesting(false)\n\n            CenterAimReticle(inside: false, accent: Theme.yellow)\n                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)\n                .ignoresSafeArea()\n                .allowsHitTesting(false)\n\n            Button {\n                startScan()\n            } label: {\n                Color.clear\n                    .frame(width: 104, height: 104)\n                    .contentShape(Circle())\n            }\n            .buttonStyle(.plain)\n            .accessibilityLabel(\"Scan scene\")\n            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)\n            .ignoresSafeArea()\n        }\n    }\n\n    private func targetLayer(topInset: CGFloat) -> some View {\n        ZStack {\n            GridLines()\n                .stroke(Color.white.opacity(0.16), lineWidth: 0.8)\n                .ignoresSafeArea()\n                .allowsHitTesting(false)\n\n            CenterAimReticle(inside: false, accent: Theme.yellow)\n                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)\n                .ignoresSafeArea()\n                .allowsHitTesting(false)\n\n            TargetBoxOverlay(\n                rect: $targetRect,\n                aligned: isCenterAligned,\n                accent: Theme.yellow,\n                onRelease: handleTargetRelease\n            )\n            .ignoresSafeArea()\n        }\n    }\n\n    private var readyLayer: some View {\n        ZStack {\n            // Fixed target box: anchored at lock time, never re-projected from\n            // camera motion. Stays put until reset / new scan.\n            FixedTargetBox(rect: lockedTargetRect, accent: Theme.yellow)\n                .ignoresSafeArea()\n                .allowsHitTesting(false)\n\n            ZStack {\n                AlignmentRing(progress: aimProgress, aligned: aimIsAligned, accent: Theme.emerald)\n                if aimIsAligned {\n                    Circle()\n                        .stroke(Theme.emerald.opacity(0.85), lineWidth: 2.5)\n                        .frame(width: 94, height: 94)\n                        .transition(.scale(scale: 1.3).combined(with: .opacity))\n                }\n                CenterAimReticle(inside: aimIsAligned, accent: aimIsAligned ? Theme.emerald : Theme.yellow)\n            }\n            .animation(.spring(response: 0.3, dampingFraction: 0.78), value: aimIsAligned)\n            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)\n            .ignoresSafeArea()\n            .allowsHitTesting(false)\n        }\n    }\n\n    private func cameraHUD(topInset: CGFloat) -> some View {\n        let effectiveZoom: CGFloat = phase == .ready ? stripZoom : camera.zoomLevel\n        let nearPreset = zoomPresets.contains { abs(effectiveZoom - $0) < 0.25 }\n\n        return VStack(spacing: 0) {\n            HStack(spacing: 10) {\n                if phase == .ready {\n                    Button {\n                        camera.toggleTimer()\n                    } label: {\n                        Image(systemName: \"timer\")\n                            .font(.system(size: 14, weight: .bold))\n                            .foregroundStyle(camera.timerOn ? Theme.yellow : .white)\n                            .frame(width: 40, height: 40)\n                            .glass(Circle())\n                    }\n                    .buttonStyle(.plain)\n                    .accessibilityLabel(\"Timer\")\n\n                    Button {\n                        showCoach = true\n                    } label: {\n                        Image(systemName: \"person.crop.circle\")\n                            .font(.system(size: 15, weight: .bold))\n                            .foregroundStyle(.white)\n                            .frame(width: 40, height: 40)\n                            .glass(Circle())\n                    }\n                    .buttonStyle(.plain)\n                    .accessibilityLabel(\"Coach\")\n                } else {\n                    Menu {\n                        ForEach(CameraAspectRatio.allCases) { ratio in\n                            Button {\n                                aspect = ratio\n                            } label: {\n                                Text(ratio.rawValue)\n                            }\n                        }\n                    } label: {\n                        Text(aspect.rawValue)\n                            .font(Theme.rounded(13, weight: .heavy))\n                            .foregroundStyle(.white)\n                            .padding(.horizontal, 12)\n                            .padding(.vertical, 9)\n                            .glassCapsule()\n                    }\n\n                    Button {\n                        camera.toggleFlash()\n                    } label: {\n                        Image(systemName: camera.flashOn ? \"bolt.fill\" : \"bolt.slash\")\n                            .font(.system(size: 14, weight: .bold))\n                            .foregroundStyle(camera.flashOn ? Theme.yellow : .white)\n                            .frame(width: 40, height: 40)\n                            .glass(Circle())\n                    }\n                    .buttonStyle(.plain)\n                    .accessibilityLabel(\"Flash\")\n\n                    Button {\n                        camera.toggleTimer()\n                    } label: {\n                        Image(systemName: \"timer\")\n                            .font(.system(size: 14, weight: .bold))\n                            .foregroundStyle(camera.timerOn ? Theme.yellow : .white)\n                            .frame(width: 40, height: 40)\n                            .glass(Circle())\n                    }\n                    .buttonStyle(.plain)\n                    .accessibilityLabel(\"Timer\")\n\n                    Spacer(minLength: 4)\n\n                    Menu {\n                        Button(\"Settings\") { showSettings = true }\n                    } label: {\n                        Image(systemName: \"ellipsis\")\n                            .font(.system(size: 15, weight: .bold))\n                            .foregroundStyle(.white)\n                            .frame(width: 40, height: 40)\n                            .glass(Circle())\n                    }\n                    .accessibilityLabel(\"More\")\n                }\n            }\n            .padding(.horizontal, 16)\n            .padding(.top, topInset + 8)\n\n            Spacer()\n\n            HStack(spacing: 8) {\n                ForEach(zoomPresets, id: \\.self) { value in\n                    Button {\n                        guard phase != .ready else { return }\n                        camera.setZoom(value)\n                    } label: {\n                        Text(zoomLabel(value))\n                            .font(Theme.rounded(12, weight: .heavy))\n                            .foregroundStyle(abs(effectiveZoom - value) < 0.25 ? Color.black : Color.white)\n                            .padding(.horizontal, 10)\n                            .padding(.vertical, 7)\n                            .background {\n                                if abs(effectiveZoom - value) < 0.25 {\n                                    Capsule().fill(Theme.yellow)\n                                } else {\n                                    Capsule().fill(Color.white.opacity(0.12))\n                                }\n                            }\n                    }\n                    .buttonStyle(.plain)\n                    .disabled(phase == .ready)\n                }\n\n                if !nearPreset {\n                    Text(zoomLabel(effectiveZoom))\n                        .font(Theme.rounded(12, weight: .heavy))\n                        .foregroundStyle(.black)\n                        .padding(.horizontal, 10)\n                        .padding(.vertical, 7)\n                        .background(Capsule().fill(Theme.yellow))\n                        .contentTransition(.numericText())\n                        .accessibilityLabel(\"Zoom \\(zoomLabel(effectiveZoom))\")\n                }\n\n                Spacer(minLength: 8)\n\n                Button {\n                    camera.switchCamera()\n                } label: {\n                    Image(systemName: \"camera.rotate\")\n                        .font(.system(size: 14, weight: .bold))\n                        .foregroundStyle(.white)\n                        .frame(width: 40, height: 40)\n                        .glass(Circle())\n                }\n                .buttonStyle(.plain)\n                .accessibilityLabel(\"Switch camera\")\n            }\n            .padding(.horizontal, 16)\n            .padding(.bottom, 8)\n\n            Text(hintText)\n                .font(Theme.rounded(13, weight: .bold))\n                .foregroundStyle(.white)\n                .multilineTextAlignment(.center)\n                .padding(.horizontal, 16)\n                .padding(.vertical, 10)\n                .glassCapsule()\n                .padding(.bottom, 8)\n                .allowsHitTesting(false)\n                .contentTransition(.opacity)\n                .animation(.easeOut(duration: 0.2), value: hintText)\n\n            HStack(spacing: 18) {\n                PhotosPicker(selection: $pickerItem, matching: .images) {\n                    Image(systemName: \"photo.on.rectangle\")\n                        .font(.system(size: 18, weight: .bold))\n                        .foregroundStyle(.white)\n                        .frame(width: 52, height: 52)\n                        .glass(Circle())\n                }\n                .accessibilityLabel(\"Open gallery\")\n\n                Spacer()\n\n                Button {\n                    handleShutter()\n                } label: {\n                    ZStack {\n                        Circle()\n                            .fill(Color.white.opacity(0.16))\n                            .frame(width: 82, height: 82)\n                            .overlay(Circle().stroke(phase == .ready ? Theme.emerald : Theme.yellow, lineWidth: 3))\n                        Circle()\n                            .fill(Color.white)\n                            .frame(width: 64, height: 64)\n                            .scaleEffect(camera.isCapturing ? 0.86 : 1)\n                            .opacity(phase == .target && !targetReady ? 0.55 : 1)\n                    }\n                    .shadow(color: .black.opacity(0.35), radius: 12, y: 4)\n                }\n                .buttonStyle(.plain)\n                .disabled(phase == .target && !targetReady)\n                .accessibilityLabel(shutterLabel)\n\n                Spacer()\n\n                Button {\n                    handleBottomRight()\n                } label: {\n                    bottomRightIcon\n                        .font(.system(size: 18, weight: .bold))\n                        .foregroundStyle(bottomRightTint)\n                        .frame(width: 52, height: 52)\n                        .glass(Circle())\n                }\n                .buttonStyle(.plain)\n                .accessibilityLabel(bottomRightLabel)\n            }\n            .padding(.horizontal, 24)\n            .padding(.bottom, 22)\n        }\n        .allowsHitTesting(true)\n    }\n\n    private var shutterLabel: String {\n        switch phase {\n        case .idle: return \"Scan scene\"\n        case .target: return \"Lock frame and take photo\"\n        case .ready: return \"Take photo\"\n        }\n    }\n\n    private var bottomRightIcon: Image {\n        switch phase {\n        case .idle:\n            return Image(systemName: \"sparkles\")\n        case .target:\n            return Image(systemName: \"xmark\")\n        case .ready:\n            return Image(systemName: zoomSettled ? \"arrow.counterclockwise\" : \"xmark\")\n        }\n    }\n\n    private var bottomRightTint: Color {\n        phase == .idle ? Theme.yellow : Color.white\n    }\n\n    private var bottomRightLabel: String {\n        switch phase {\n        case .idle: return \"AI scan\"\n        case .target: return \"Cancel framing\"\n        case .ready: return zoomSettled ? \"Reset and retry\" : \"Cancel lock\"\n        }\n    }\n\n    private func handleBottomRight() {\n        switch phase {\n        case .idle:\n            startScan()\n        case .target:\n            cancelScan()\n        case .ready:\n            if zoomSettled {\n                retryLock()\n            } else {\n                cancelScan()\n            }\n        }\n    }\n\n    private func handleShutter() {\n        switch phase {\n        case .idle:\n            startScan()\n        case .target:\n            lockOnSubject()\n        case .ready:\n            captureNow()\n        }\n    }\n\n    private func zoomLabel(_ value: CGFloat) -> String {\n        if value <= 0.55 { return \".5x\" }\n        let rounded = (value * 10).rounded() / 10\n        if abs(rounded - rounded.rounded()) < 0.01 {\n            return \"\\(Int(rounded.rounded()))x\"\n        }\n        return String(format: \"%.1fx\", Double(rounded))\n    }\n\n    private var isCenterAligned: Bool {\n        targetRect.insetBy(dx: -0.02, dy: -0.02).contains(CGPoint(x: 0.5, y: 0.5))\n    }\n\n    /// Anchor used for the aiming guidance: the live yellow box while sizing,\n    /// and the user-sized box center captured at lock time while locked.\n    private var aimTargetCenter: CGPoint {\n        phase == .ready ? lockedTargetCenter : CGPoint(x: targetRect.midX, y: targetRect.midY)\n    }\n\n    private var aimZoom: CGFloat {\n        phase == .ready ? max(1, stripZoom) : 1\n    }\n\n    private var aimIsAligned: Bool {\n        guard phase != .idle else { return false }\n        if phase == .target && !targetReady { return false }\n        return AimGuidanceState.isAligned(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)\n    }\n\n    /// Alignment progress for the reticle ring while locked.\n    private var aimProgress: CGFloat {\n        guard phase == .ready else { return 0 }\n        return AimGuidanceState.closeness(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)\n    }\n\n    private var aimDirection: AimDirection? {\n        guard phase != .idle else { return nil }\n        if phase == .target && !targetReady { return nil }\n        return AimGuidanceState.direction(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)\n    }\n\n    /// Bottom dock hint. It shows the aiming cue and the ready state, but a shot\n    /// only happens when the user taps the shutter.\n    private var hintText: String {\n        switch phase {\n        case .idle:\n            return \"Tap + to scan a new scene\"\n        case .target:\n            return \"Size the frame. It locks when you let go.\"\n        case .ready:\n            if aimIsAligned { return \"Aligned. Hold steady.\" }\n            return \"Align the + with the frame.\"\n        }\n    }\n\n    private func startScan() {\n        guard camera.isAuthorized, !camera.permissionDenied else {\n            showToast(\"Camera access is needed to scan\")\n            return\n        }\n        analysisRequestTask?.cancel()\n        analysisRequestTask = nil\n        UIImpactFeedbackGenerator(style: .medium).impactOccurred()\n        let sessionID = UUID()\n        analysisSessionID = sessionID\n\n        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {\n            phase = .target\n            targetReady = false\n            sceneAnalysis = nil\n            analysisStage = \"Scanning scene\u2026\"\n            targetRect = CGRect(x: 0.40, y: 0.43, width: 0.20, height: 0.12)\n        }\n\n        let config = AIConfig(settings: settings)\n        let aspectSnapshot = viewAspect\n        let horizonSnapshot = camera.horizonLevel\n        let initialFrame = camera.liveFrame\n\n        analysisRequestTask = Task {\n            var frame = initialFrame\n            var waits = 0\n            while frame == nil, waits < 80, !Task.isCancelled {\n                try? await Task.sleep(for: .milliseconds(100))\n                frame = await MainActor.run { camera.liveFrame }\n                waits += 1\n            }\n            guard let frame, !Task.isCancelled else { return }\n            let seed = await MainActor.run { \"scan-\\(camera.frameID)\" }\n            let outcome = await AIService.analyzeScene(\n                image: frame,\n                config: config,\n                horizonLevel: horizonSnapshot,\n                imageAspect: aspectSnapshot,\n                cacheKey: seed\n            )\n            guard !Task.isCancelled else { return }\n            await MainActor.run {\n                guard analysisSessionID == sessionID, phase == .target else { return }\n                sceneAnalysis = outcome.value\n                analysisStage = outcome.value.primaryTip\n                let box = detectedTargetRect(from: outcome.value.smartCrop.cgRect)\n                withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {\n                    targetRect = box\n                    targetReady = true\n                }\n            }\n        }\n    }\n\n    private func detectedTargetRect(from crop: CGRect) -> CGRect {\n        // Compact, subject-sized box: keep the detected crop tight and never\n        // let it grow into a tall near-full-screen frame. A tight box also gives\n        // the punch-in zoom the right range (for example 7.8x, not 2.3x).\n        let bounds = CGRect(x: 0.06, y: 0.16, width: 0.88, height: 0.66)\n        let clamped = crop.intersection(bounds)\n        let isNull = clamped.isNull\n        var w = isNull ? 0.20 : clamped.width\n        var h = isNull ? 0.12 : clamped.height\n        let maxW: CGFloat = 0.30\n        let maxH: CGFloat = 0.12\n        if w > maxW || h > maxH {\n            let scale = min(maxW / max(w, 0.001), maxH / max(h, 0.001))\n            w *= scale\n            h *= scale\n        }\n        w = min(max(w, 0.16), maxW)\n        h = min(max(h, 0.11), maxH)\n        let cx = isNull ? 0.5 : clamped.midX\n        let cy = isNull ? 0.48 : clamped.midY\n        let x = min(max(cx - w / 2, 0.03), 0.97 - w)\n        let y = min(max(cy - h / 2, 0.16), 0.84 - h)\n        return CGRect(x: x, y: y, width: w, height: h)\n    }\n\n    private func handleTargetRelease() {\n        guard phase == .target, targetReady else {\n            UIImpactFeedbackGenerator(style: .light).impactOccurred()\n            return\n        }\n        lockOnSubject()\n    }\n\n    private func punchInZoom(for rect: CGRect) -> CGFloat {\n        let tightest = min(rect.width, rect.height)\n        return min(CGFloat(10), max(CGFloat(1), CGFloat(0.94) / max(CGFloat(0.1), tightest)))\n    }\n\n    /// Releases the yellow frame: the HUD collapses, the camera punches in on the boxed\n    /// subject, the zoom strip shifts to the locked zoom, and the bottom-right control\n    /// becomes the reset/retry icon. It NEVER takes a photo or opens the editor by itself.\n    /// The photo is taken only when the user taps the shutter in the locked view.\n    private func lockOnSubject() {\n        guard phase == .target, targetReady else { return }\n        guard pendingCapture == nil, !camera.isCapturing else { return }\n        UIImpactFeedbackGenerator(style: .medium).impactOccurred()\n        analysisRequestTask?.cancel()\n        analysisRequestTask = nil\n\n        // The camera itself zooms in, so the captured frame is the locked view.\n        framingRect = CGRect(x: 0, y: 0, width: 1, height: 1)\n        let lockedCenter = CGPoint(x: targetRect.midX, y: targetRect.midY)\n        lockedTargetCenter = lockedCenter\n        // Anchor the fixed target box coordinates at lock time; never re-project later.\n        lockedTargetRect = targetRect\n        // Anchor focus and exposure to the user-sized box, not to background contrast.\n        camera.focusAndExpose(at: lockedCenter)\n        let targetZoom = punchInZoom(for: targetRect)\n\n        withAnimation(.spring(response: 0.4, dampingFraction: 0.84)) {\n            phase = .ready\n            zoomSettled = false\n            stripZoom = 1\n        }\n        camera.setZoom(targetZoom)\n\n        pendingCapture = Task {\n            let steps = 14\n            for step in 1...steps {\n                if Task.isCancelled { return }\n                let t = CGFloat(step) / CGFloat(steps)\n                let eased = t * t * (3 - 2 * t)\n                let value = 1 + (targetZoom - 1) * eased\n                await MainActor.run {\n                    stripZoom = value\n                }\n                try? await Task.sleep(for: .milliseconds(45))\n            }\n            guard !Task.isCancelled else { return }\n            await MainActor.run {\n                guard phase == .ready else { return }\n                stripZoom = targetZoom\n                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {\n                    zoomSettled = true\n                }\n            }\n\n            // Wait for the punch-in zoom to finish locking.\n            for _ in 0..<40 {\n                if Task.isCancelled { return }\n                let zs = await MainActor.run { zoomSettled }\n                if zs { break }\n                try? await Task.sleep(for: .milliseconds(50))\n            }\n            guard !Task.isCancelled else { return }\n\n            // Brief settle: require continuous alignment for ~0.5s before auto-capture.\n            // Auto-capture only after alignment + zoom lock + settle; never on lock/timeout alone.\n            var settledStart: Date? = nil\n            for _ in 0..<30 {\n                if Task.isCancelled { return }\n                let aligned = await MainActor.run { aimIsAligned }\n                let zs = await MainActor.run { zoomSettled }\n                if zs && aligned {\n                    if settledStart == nil { settledStart = Date() }\n                    if let start = settledStart, Date().timeIntervalSince(start) >= 0.5 {\n                        break\n                    }\n                } else {\n                    settledStart = nil\n                }\n                try? await Task.sleep(for: .milliseconds(100))\n            }\n            guard !Task.isCancelled else { return }\n            let shouldCapture = await MainActor.run { aimIsAligned && zoomSettled && phase == .ready && !camera.isCapturing }\n            guard shouldCapture else { return }\n            await MainActor.run {\n                pendingCapture = nil\n                guard phase == .ready, !camera.isCapturing else { return }\n                takePhoto()\n            }\n        }\n    }\n\n    /// Shutter tapped in the locked view: the only path that captures and opens the editor.\n    private func captureNow() {\n        guard phase == .ready, !camera.isCapturing else { return }\n        pendingCapture?.cancel()\n        pendingCapture = nil\n        stripZoom = camera.zoomLevel\n        zoomSettled = true\n        takePhoto()\n    }\n\n    /// Reset/retry arrow in the locked view: zoom back out and frame the same box again.\n    private func retryLock() {\n        pendingCapture?.cancel()\n        pendingCapture = nil\n        UIImpactFeedbackGenerator(style: .light).impactOccurred()\n        camera.setZoom(1)\n        camera.focusAndExpose(at: CGPoint(x: targetRect.midX, y: targetRect.midY))\n        framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)\n        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {\n            phase = .target\n            zoomSettled = false\n            stripZoom = 1\n        }\n    }\n\n    private func resetToIdle() {\n        pendingCapture?.cancel()\n        pendingCapture = nil\n        analysisSessionID = UUID()\n        analysisRequestTask?.cancel()\n        analysisRequestTask = nil\n        camera.setZoom(1)\n        camera.resetFocus()\n        framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)\n        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {\n            phase = .idle\n            targetReady = false\n            sceneAnalysis = nil\n            zoomSettled = false\n            stripZoom = 1\n        }\n    }\n\n    private func cancelScan() {\n        resetToIdle()\n    }\n\n    private func takePhoto() {\n        guard !camera.isCapturing else { return }\n        UIImpactFeedbackGenerator(style: .medium).impactOccurred()\n        camera.capturePhoto(framingRect: framingRect, viewAspect: viewAspect, aspect: aspect) { captured in\n            guard let captured else {\n                showToast(\"Capture failed. Try again.\")\n                return\n            }\n            UINotificationFeedbackGenerator().notificationOccurred(.success)\n            shot = captured\n        }\n    }\n\n    private var permissionCard: some View {\n        VStack(spacing: 14) {\n            Image(systemName: \"camera.fill\")\n                .font(.system(size: 30, weight: .semibold))\n                .foregroundStyle(Theme.yellow)\n            Text(\"Camera access is off\")\n                .font(Theme.serif(20, weight: .bold))\n                .foregroundStyle(Theme.creamInk)\n            Text(\"Enable the camera in Settings to frame your shot.\")\n                .font(Theme.sans(14, weight: .medium))\n                .foregroundStyle(Theme.creamInk.opacity(0.72))\n                .multilineTextAlignment(.center)\n            Button {\n                if let url = URL(string: UIApplication.openSettingsURLString) {\n                    UIApplication.shared.open(url)\n                }\n            } label: {\n                Text(\"Open Settings\")\n                    .font(Theme.rounded(15, weight: .bold))\n                    .foregroundStyle(.black)\n                    .padding(.horizontal, 20)\n                    .padding(.vertical, 10)\n                    .background(Capsule().fill(Theme.yellow))\n            }\n            .buttonStyle(.plain)\n        }\n        .padding(24)\n        .frame(maxWidth: 300)\n        .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Theme.cream))\n        .shadow(color: .black.opacity(0.4), radius: 18, y: 8)\n        .padding(.horizontal, 30)\n    }\n\n    private func showToast(_ message: String) {\n        toastTask?.cancel()\n        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {\n            toast = message\n        }\n        toastTask = Task {\n            try? await Task.sleep(for: .seconds(2.2))\n            guard !Task.isCancelled else { return }\n            withAnimation(.easeOut(duration: 0.25)) {\n                toast = nil\n            }\n        }\n    }\n}\n"
+import SwiftUI
+import PhotosUI
+import UIKit
+
+/// Main camera screen.
+struct CameraScreen: View {
+    @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var camera: CameraController
+    @Environment(\.scenePhase) private var scenePhase
+
+    enum CameraPhase {
+        case idle
+        case target
+        case ready
+    }
+
+    @State private var phase: CameraPhase = .idle
+    @State private var viewAspect: CGFloat = 9.0 / 19.5
+    @State private var targetRect = CGRect(x: 0.40, y: 0.43, width: 0.20, height: 0.12)
+    @State private var targetReady = false
+    @State private var sceneAnalysis: AISceneAnalysis?
+    @State private var analysisStage = "Scanning scene…"
+    @State private var analysisRequestTask: Task<Void, Never>?
+    @State private var analysisSessionID = UUID()
+    @State private var framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
+    @State private var lockedTargetCenter = CGPoint(x: 0.5, y: 0.48)
+    @State private var lockedTargetRect = CGRect(x: 0.40, y: 0.43, width: 0.20, height: 0.12)
+    @State private var pendingCapture: Task<Void, Never>?
+    @State private var zoomSettled = false
+    @State private var stripZoom: CGFloat = 1
+    @State private var aspect: CameraAspectRatio = .portrait34
+    @State private var shot: CapturedShot?
+    @State private var toast: String?
+    @State private var toastTask: Task<Void, Never>?
+    @State private var showSettings = false
+    @State private var showCoach = false
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var importedShot: CapturedShot?
+
+    private let zoomPresets: [CGFloat] = [0.5, 1.0, 2.0, 4.0, 8.0]
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            let topInset = geo.safeAreaInsets.top
+            cameraContent(size: size, topInset: topInset)
+                .ignoresSafeArea()
+                .onAppear {
+                    viewAspect = size.width / max(1, size.height)
+                }
+                .onChange(of: size) { _, newSize in
+                    viewAspect = newSize.width / max(1, newSize.height)
+                }
+        }
+        .fullScreenCover(item: $shot, onDismiss: {
+            resetToIdle()
+        }) { captured in
+            EditorScreen(shot: captured)
+                .environmentObject(settings)
+        }
+        .fullScreenCover(item: $importedShot) { captured in
+            EditorScreen(shot: captured)
+                .environmentObject(settings)
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsSheet()
+                .environmentObject(settings)
+        }
+        .sheet(isPresented: $showCoach) {
+            CoachPanel(
+                image: camera.liveFrame ?? UIImage(),
+                framingRect: framingRect,
+                viewAspect: viewAspect,
+                horizonLevel: camera.horizonLevel,
+                onApply: { _ in showCoach = false }
+            )
+            .environmentObject(settings)
+            .presentationDetents([.medium])
+        }
+        .onChange(of: pickerItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    await MainActor.run {
+                        let fixed = image.normalizedUp()
+                        importedShot = CapturedShot(
+                            fullImage: fixed,
+                            framedImage: fixed,
+                            framingRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+                            viewAspect: fixed.size.width / max(1, fixed.size.height),
+                            aspect: .portrait34,
+                            captureDate: Date()
+                        )
+                    }
+                }
+            }
+        }
+        .onAppear {
+            camera.prepareForCamera()
+        }
+        .onDisappear {
+            cancelScan()
+            camera.stop()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            switch newPhase {
+            case .active:
+                if camera.isAuthorized {
+                    camera.prepareForCamera()
+                }
+            case .background:
+                cancelScan()
+                camera.stop()
+            default:
+                break
+            }
+        }
+        .onChange(of: aimIsAligned) { _, aligned in
+            if aligned {
+                UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cameraContent(size: CGSize, topInset: CGFloat) -> some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if camera.isAuthorized {
+                CameraPreview(session: camera.session, onLayerReady: { layer in
+                    camera.attachPreviewLayer(layer)
+                })
+                    .ignoresSafeArea()
+            } else {
+                LinearGradient(
+                    colors: [Color(red: 0.12, green: 0.10, blue: 0.08), .black],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+            }
+
+            if camera.isAuthorized && !camera.permissionDenied {
+                cameraHUD(topInset: topInset)
+                phaseLayers(size: size, topInset: topInset)
+            }
+
+            if camera.permissionDenied {
+                permissionCard
+            }
+
+            if camera.timerCountdown > 0 {
+                Text("\(camera.timerCountdown)")
+                    .font(.system(size: 96, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black.opacity(0.28))
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let toast {
+                Text(toast)
+                    .font(Theme.rounded(13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .glassCapsule()
+                    .padding(.top, topHUDClearance(for: topInset) + 96)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.84), value: toast)
+    }
+
+    private func topHUDClearance(for safeTop: CGFloat) -> CGFloat {
+        let resolvedTop = safeTop > 0 ? safeTop : 44
+        return resolvedTop + 18
+    }
+
+    @ViewBuilder
+    private func phaseLayers(size: CGSize, topInset: CGFloat) -> some View {
+        switch phase {
+        case .idle:
+            idleLayer
+        case .target:
+            targetLayer(topInset: topInset)
+        case .ready:
+            readyLayer
+        }
+    }
+
+    private var idleLayer: some View {
+        ZStack {
+            GridLines()
+                .stroke(Color.white.opacity(0.16), lineWidth: 0.8)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            CenterAimReticle(inside: false, accent: Theme.yellow)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            Button {
+                startScan()
+            } label: {
+                Color.clear
+                    .frame(width: 104, height: 104)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Scan scene")
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .ignoresSafeArea()
+        }
+    }
+
+    private func targetLayer(topInset: CGFloat) -> some View {
+        ZStack {
+            GridLines()
+                .stroke(Color.white.opacity(0.16), lineWidth: 0.8)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            CenterAimReticle(inside: false, accent: Theme.yellow)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            TargetBoxOverlay(
+                rect: $targetRect,
+                aligned: isCenterAligned,
+                accent: Theme.yellow,
+                onRelease: handleTargetRelease
+            )
+            .ignoresSafeArea()
+        }
+    }
+
+    private var readyLayer: some View {
+        ZStack {
+            // Fixed target box: anchored at lock time, never re-projected from
+            // camera motion. Stays put until reset / new scan.
+            FixedTargetBox(rect: lockedTargetRect, accent: Theme.yellow)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            ZStack {
+                AlignmentRing(progress: aimProgress, aligned: aimIsAligned, accent: Theme.emerald)
+                if aimIsAligned {
+                    Circle()
+                        .stroke(Theme.emerald.opacity(0.85), lineWidth: 2.5)
+                        .frame(width: 94, height: 94)
+                        .transition(.scale(scale: 1.3).combined(with: .opacity))
+                }
+                CenterAimReticle(inside: aimIsAligned, accent: aimIsAligned ? Theme.emerald : Theme.yellow)
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.78), value: aimIsAligned)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func cameraHUD(topInset: CGFloat) -> some View {
+        let effectiveZoom: CGFloat = phase == .ready ? stripZoom : camera.zoomLevel
+        let nearPreset = zoomPresets.contains { abs(effectiveZoom - $0) < 0.25 }
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                if phase == .ready {
+                    Button {
+                        camera.toggleTimer()
+                    } label: {
+                        Image(systemName: "timer")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(camera.timerOn ? Theme.yellow : .white)
+                            .frame(width: 40, height: 40)
+                            .glass(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Timer")
+
+                    Button {
+                        showCoach = true
+                    } label: {
+                        Image(systemName: "person.crop.circle")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .glass(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Coach")
+                } else {
+                    Menu {
+                        ForEach(CameraAspectRatio.allCases) { ratio in
+                            Button {
+                                aspect = ratio
+                            } label: {
+                                Text(ratio.rawValue)
+                            }
+                        }
+                    } label: {
+                        Text(aspect.rawValue)
+                            .font(Theme.rounded(13, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .glassCapsule()
+                    }
+
+                    Button {
+                        camera.toggleFlash()
+                    } label: {
+                        Image(systemName: camera.flashOn ? "bolt.fill" : "bolt.slash")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(camera.flashOn ? Theme.yellow : .white)
+                            .frame(width: 40, height: 40)
+                            .glass(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Flash")
+
+                    Button {
+                        camera.toggleTimer()
+                    } label: {
+                        Image(systemName: "timer")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(camera.timerOn ? Theme.yellow : .white)
+                            .frame(width: 40, height: 40)
+                            .glass(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Timer")
+
+                    Spacer(minLength: 4)
+
+                    Menu {
+                        Button("Settings") { showSettings = true }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .glass(Circle())
+                    }
+                    .accessibilityLabel("More")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, topInset + 8)
+
+            Spacer()
+
+            HStack(spacing: 8) {
+                ForEach(zoomPresets, id: \.self) { value in
+                    Button {
+                        guard phase != .ready else { return }
+                        camera.setZoom(value)
+                    } label: {
+                        Text(zoomLabel(value))
+                            .font(Theme.rounded(12, weight: .heavy))
+                            .foregroundStyle(abs(effectiveZoom - value) < 0.25 ? Color.black : Color.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background {
+                                if abs(effectiveZoom - value) < 0.25 {
+                                    Capsule().fill(Theme.yellow)
+                                } else {
+                                    Capsule().fill(Color.white.opacity(0.12))
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(phase == .ready)
+                }
+
+                if !nearPreset {
+                    Text(zoomLabel(effectiveZoom))
+                        .font(Theme.rounded(12, weight: .heavy))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Theme.yellow))
+                        .contentTransition(.numericText())
+                        .accessibilityLabel("Zoom \(zoomLabel(effectiveZoom))")
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    camera.switchCamera()
+                } label: {
+                    Image(systemName: "camera.rotate")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .glass(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Switch camera")
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+
+            Text(hintText)
+                .font(Theme.rounded(13, weight: .bold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .glassCapsule()
+                .padding(.bottom, 8)
+                .allowsHitTesting(false)
+                .contentTransition(.opacity)
+                .animation(.easeOut(duration: 0.2), value: hintText)
+
+            HStack(spacing: 18) {
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    Image(systemName: "photo.on.rectangle")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 52, height: 52)
+                        .glass(Circle())
+                }
+                .accessibilityLabel("Open gallery")
+
+                Spacer()
+
+                Button {
+                    handleShutter()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(Color.white.opacity(0.16))
+                            .frame(width: 82, height: 82)
+                            .overlay(Circle().stroke(phase == .ready ? Theme.emerald : Theme.yellow, lineWidth: 3))
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 64, height: 64)
+                            .scaleEffect(camera.isCapturing ? 0.86 : 1)
+                            .opacity(phase == .target && !targetReady ? 0.55 : 1)
+                    }
+                    .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+                }
+                .buttonStyle(.plain)
+                .disabled(phase == .target && !targetReady)
+                .accessibilityLabel(shutterLabel)
+
+                Spacer()
+
+                Button {
+                    handleBottomRight()
+                } label: {
+                    bottomRightIcon
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(bottomRightTint)
+                        .frame(width: 52, height: 52)
+                        .glass(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(bottomRightLabel)
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 22)
+        }
+        .allowsHitTesting(true)
+    }
+
+    private var shutterLabel: String {
+        switch phase {
+        case .idle: return "Scan scene"
+        case .target: return "Lock frame and take photo"
+        case .ready: return "Take photo"
+        }
+    }
+
+    private var bottomRightIcon: Image {
+        switch phase {
+        case .idle:
+            return Image(systemName: "sparkles")
+        case .target:
+            return Image(systemName: "xmark")
+        case .ready:
+            return Image(systemName: zoomSettled ? "arrow.counterclockwise" : "xmark")
+        }
+    }
+
+    private var bottomRightTint: Color {
+        phase == .idle ? Theme.yellow : Color.white
+    }
+
+    private var bottomRightLabel: String {
+        switch phase {
+        case .idle: return "AI scan"
+        case .target: return "Cancel framing"
+        case .ready: return zoomSettled ? "Reset and retry" : "Cancel lock"
+        }
+    }
+
+    private func handleBottomRight() {
+        switch phase {
+        case .idle:
+            startScan()
+        case .target:
+            cancelScan()
+        case .ready:
+            if zoomSettled {
+                retryLock()
+            } else {
+                cancelScan()
+            }
+        }
+    }
+
+    private func handleShutter() {
+        switch phase {
+        case .idle:
+            startScan()
+        case .target:
+            lockOnSubject()
+        case .ready:
+            captureNow()
+        }
+    }
+
+    private func zoomLabel(_ value: CGFloat) -> String {
+        if value <= 0.55 { return ".5x" }
+        let rounded = (value * 10).rounded() / 10
+        if abs(rounded - rounded.rounded()) < 0.01 {
+            return "\(Int(rounded.rounded()))x"
+        }
+        return String(format: "%.1fx", Double(rounded))
+    }
+
+    private var isCenterAligned: Bool {
+        targetRect.insetBy(dx: -0.02, dy: -0.02).contains(CGPoint(x: 0.5, y: 0.5))
+    }
+
+    /// Anchor used for the aiming guidance: the live yellow box while sizing,
+    /// and the user-sized box center captured at lock time while locked.
+    private var aimTargetCenter: CGPoint {
+        phase == .ready ? lockedTargetCenter : CGPoint(x: targetRect.midX, y: targetRect.midY)
+    }
+
+    private var aimZoom: CGFloat {
+        phase == .ready ? max(1, stripZoom) : 1
+    }
+
+    private var aimIsAligned: Bool {
+        guard phase != .idle else { return false }
+        if phase == .target && !targetReady { return false }
+        return AimGuidanceState.isAligned(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)
+    }
+
+    /// Alignment progress for the reticle ring while locked.
+    private var aimProgress: CGFloat {
+        guard phase == .ready else { return 0 }
+        return AimGuidanceState.closeness(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)
+    }
+
+    private var aimDirection: AimDirection? {
+        guard phase != .idle else { return nil }
+        if phase == .target && !targetReady { return nil }
+        return AimGuidanceState.direction(target: aimTargetCenter, zoom: aimZoom, viewAspect: viewAspect)
+    }
+
+    /// Bottom dock hint. It shows the aiming cue and the ready state, but a shot
+    /// only happens when the user taps the shutter.
+    private var hintText: String {
+        switch phase {
+        case .idle:
+            return "Tap + to scan a new scene"
+        case .target:
+            return "Size the frame. It locks when you let go."
+        case .ready:
+            if aimIsAligned { return "Aligned. Hold steady." }
+            return "Align the + with the frame."
+        }
+    }
+
+    private func startScan() {
+        guard camera.isAuthorized, !camera.permissionDenied else {
+            showToast("Camera access is needed to scan")
+            return
+        }
+        analysisRequestTask?.cancel()
+        analysisRequestTask = nil
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let sessionID = UUID()
+        analysisSessionID = sessionID
+
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+            phase = .target
+            targetReady = false
+            sceneAnalysis = nil
+            analysisStage = "Scanning scene…"
+            targetRect = CGRect(x: 0.40, y: 0.43, width: 0.20, height: 0.12)
+        }
+
+        let config = AIConfig(settings: settings)
+        let aspectSnapshot = viewAspect
+        let horizonSnapshot = camera.horizonLevel
+        let initialFrame = camera.liveFrame
+
+        analysisRequestTask = Task {
+            var frame = initialFrame
+            var waits = 0
+            while frame == nil, waits < 80, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                frame = await MainActor.run { camera.liveFrame }
+                waits += 1
+            }
+            guard let frame, !Task.isCancelled else { return }
+            let seed = await MainActor.run { "scan-\(camera.frameID)" }
+            let outcome = await AIService.analyzeScene(
+                image: frame,
+                config: config,
+                horizonLevel: horizonSnapshot,
+                imageAspect: aspectSnapshot,
+                cacheKey: seed
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard analysisSessionID == sessionID, phase == .target else { return }
+                sceneAnalysis = outcome.value
+                analysisStage = outcome.value.primaryTip
+                let box = detectedTargetRect(from: outcome.value.smartCrop.cgRect)
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                    targetRect = box
+                    targetReady = true
+                }
+            }
+        }
+    }
+
+    private func detectedTargetRect(from crop: CGRect) -> CGRect {
+        // Compact, subject-sized box: keep the detected crop tight and never
+        // let it grow into a tall near-full-screen frame. A tight box also gives
+        // the punch-in zoom the right range (for example 7.8x, not 2.3x).
+        let bounds = CGRect(x: 0.06, y: 0.16, width: 0.88, height: 0.66)
+        let clamped = crop.intersection(bounds)
+        let isNull = clamped.isNull
+        var w = isNull ? 0.20 : clamped.width
+        var h = isNull ? 0.12 : clamped.height
+        let maxW: CGFloat = 0.30
+        let maxH: CGFloat = 0.12
+        if w > maxW || h > maxH {
+            let scale = min(maxW / max(w, 0.001), maxH / max(h, 0.001))
+            w *= scale
+            h *= scale
+        }
+        w = min(max(w, 0.16), maxW)
+        h = min(max(h, 0.11), maxH)
+        let cx = isNull ? 0.5 : clamped.midX
+        let cy = isNull ? 0.48 : clamped.midY
+        let x = min(max(cx - w / 2, 0.03), 0.97 - w)
+        let y = min(max(cy - h / 2, 0.16), 0.84 - h)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    private func handleTargetRelease() {
+        guard phase == .target, targetReady else {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
+        lockOnSubject()
+    }
+
+    private func punchInZoom(for rect: CGRect) -> CGFloat {
+        let tightest = min(rect.width, rect.height)
+        return min(CGFloat(10), max(CGFloat(1), CGFloat(0.94) / max(CGFloat(0.1), tightest)))
+    }
+
+    /// Releases the yellow frame: the HUD collapses, the camera punches in on the boxed
+    /// subject, the zoom strip shifts to the locked zoom, and the bottom-right control
+    /// becomes the reset/retry icon. It NEVER takes a photo or opens the editor by itself.
+    /// The photo is taken only when the user taps the shutter in the locked view.
+    private func lockOnSubject() {
+        guard phase == .target, targetReady else { return }
+        guard pendingCapture == nil, !camera.isCapturing else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        analysisRequestTask?.cancel()
+        analysisRequestTask = nil
+
+        // The camera itself zooms in, so the captured frame is the locked view.
+        framingRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let lockedCenter = CGPoint(x: targetRect.midX, y: targetRect.midY)
+        lockedTargetCenter = lockedCenter
+        // Anchor the fixed target box coordinates at lock time; never re-project later.
+        lockedTargetRect = targetRect
+        // Anchor focus and exposure to the user-sized box, not to background contrast.
+        camera.focusAndExpose(at: lockedCenter)
+        let targetZoom = punchInZoom(for: targetRect)
+
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.84)) {
+            phase = .ready
+            zoomSettled = false
+            stripZoom = 1
+        }
+        camera.setZoom(targetZoom)
+
+        pendingCapture = Task {
+            let steps = 14
+            for step in 1...steps {
+                if Task.isCancelled { return }
+                let t = CGFloat(step) / CGFloat(steps)
+                let eased = t * t * (3 - 2 * t)
+                let value = 1 + (targetZoom - 1) * eased
+                await MainActor.run {
+                    stripZoom = value
+                }
+                try? await Task.sleep(for: .milliseconds(45))
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard phase == .ready else { return }
+                stripZoom = targetZoom
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                    zoomSettled = true
+                }
+            }
+
+            // Wait for the punch-in zoom to finish locking.
+            for _ in 0..<40 {
+                if Task.isCancelled { return }
+                let zs = await MainActor.run { zoomSettled }
+                if zs { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard !Task.isCancelled else { return }
+
+            // Brief settle: require continuous alignment for ~0.5s before auto-capture.
+            // Auto-capture only after alignment + zoom lock + settle; never on lock/timeout alone.
+            var settledStart: Date? = nil
+            for _ in 0..<30 {
+                if Task.isCancelled { return }
+                let aligned = await MainActor.run { aimIsAligned }
+                let zs = await MainActor.run { zoomSettled }
+                if zs && aligned {
+                    if settledStart == nil { settledStart = Date() }
+                    if let start = settledStart, Date().timeIntervalSince(start) >= 0.5 {
+                        break
+                    }
+                } else {
+                    settledStart = nil
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard !Task.isCancelled else { return }
+            let shouldCapture = await MainActor.run { aimIsAligned && zoomSettled && phase == .ready && !camera.isCapturing }
+            guard shouldCapture else { return }
+            await MainActor.run {
+                pendingCapture = nil
+                guard phase == .ready, !camera.isCapturing else { return }
+                takePhoto()
+            }
+        }
+    }
+
+    /// Shutter tapped in the locked view: the only path that captures and opens the editor.
+    private func captureNow() {
+        guard phase == .ready, !camera.isCapturing else { return }
+        pendingCapture?.cancel()
+        pendingCapture = nil
+        stripZoom = camera.zoomLevel
+        zoomSettled = true
+        takePhoto()
+    }
+
+    /// Reset/retry arrow in the locked view: zoom back out and frame the same box again.
+    private func retryLock() {
+        pendingCapture?.cancel()
+        pendingCapture = nil
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        camera.setZoom(1)
+        camera.focusAndExpose(at: CGPoint(x: targetRect.midX, y: targetRect.midY))
+        framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+            phase = .target
+            zoomSettled = false
+            stripZoom = 1
+        }
+    }
+
+    private func resetToIdle() {
+        pendingCapture?.cancel()
+        pendingCapture = nil
+        analysisSessionID = UUID()
+        analysisRequestTask?.cancel()
+        analysisRequestTask = nil
+        camera.setZoom(1)
+        camera.resetFocus()
+        framingRect = CGRect(x: 0.16, y: 0.24, width: 0.68, height: 0.46)
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+            phase = .idle
+            targetReady = false
+            sceneAnalysis = nil
+            zoomSettled = false
+            stripZoom = 1
+        }
+    }
+
+    private func cancelScan() {
+        resetToIdle()
+    }
+
+    private func takePhoto() {
+        guard !camera.isCapturing else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        camera.capturePhoto(framingRect: framingRect, viewAspect: viewAspect, aspect: aspect) { captured in
+            guard let captured else {
+                showToast("Capture failed. Try again.")
+                return
+            }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            shot = captured
+        }
+    }
+
+    private var permissionCard: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "camera.fill")
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(Theme.yellow)
+            Text("Camera access is off")
+                .font(Theme.serif(20, weight: .bold))
+                .foregroundStyle(Theme.creamInk)
+            Text("Enable the camera in Settings to frame your shot.")
+                .font(Theme.sans(14, weight: .medium))
+                .foregroundStyle(Theme.creamInk.opacity(0.72))
+                .multilineTextAlignment(.center)
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Text("Open Settings")
+                    .font(Theme.rounded(15, weight: .bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(Theme.yellow))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(24)
+        .frame(maxWidth: 300)
+        .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Theme.cream))
+        .shadow(color: .black.opacity(0.4), radius: 18, y: 8)
+        .padding(.horizontal, 30)
+    }
+
+    private func showToast(_ message: String) {
+        toastTask?.cancel()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+            toast = message
+        }
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                toast = nil
+            }
+        }
+    }
+}
