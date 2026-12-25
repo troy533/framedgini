@@ -243,12 +243,9 @@ struct CameraScreen: View {
 
     private var readyLayer: some View {
         ZStack {
-            // Fixed target box: anchored at lock time, never re-projected from
-            // camera motion. Stays put until reset / new scan.
-            FixedTargetBox(rect: lockedTargetRect, accent: Theme.yellow)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-
+            // Zoom/alignment state: show only the "+" reticle and alignment ring.
+            // The yellow sizing rectangle is cleared here so it cannot stay stuck
+            // as a giant center-screen box covering the reticle.
             ZStack {
                 AlignmentRing(progress: aimProgress, aligned: aimIsAligned, accent: Theme.emerald)
                 if aimIsAligned {
@@ -791,6 +788,7 @@ struct CameraScreen: View {
     private func resetToIdle() {
         pendingCapture?.cancel()
         pendingCapture = nil
+        shot = nil
         analysisSessionID = UUID()
         analysisRequestTask?.cancel()
         analysisRequestTask = nil
@@ -812,6 +810,9 @@ struct CameraScreen: View {
 
     private func takePhoto() {
         guard !camera.isCapturing else { return }
+        // Stop any in-flight auto-capture/zoom task so capture cannot re-trigger.
+        pendingCapture?.cancel()
+        pendingCapture = nil
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         camera.capturePhoto(framingRect: framingRect, viewAspect: viewAspect, aspect: aspect) { captured in
             guard let captured else {
