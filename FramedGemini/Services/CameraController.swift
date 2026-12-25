@@ -18,6 +18,7 @@ final class CameraController: NSObject, ObservableObject {
     private let motionManager = CMMotionManager()
 
     private var device: AVCaptureDevice?
+    private weak var previewLayer: AVCaptureVideoPreviewLayer?
     private var isConfigured = false
     private var desiredPosition: AVCaptureDevice.Position = .back
     private var latestFrame: CIImage?
@@ -187,62 +188,117 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
+    /// Registers the live preview layer so focus taps can convert view points to
+    /// device points with the layer's rotation, mirroring, and video gravity.
+    func attachPreviewLayer(_ layer: AVCaptureVideoPreviewLayer) {
+        DispatchQueue.main.async { [weak self] in
+            self?.previewLayer = layer
+        }
+    }
+
     /// Anchors focus and exposure to the user's target so bright or busy background
     /// objects cannot pull the camera away from the framed subject.
+    /// `normalized` is the yellow box center in top-left normalized view coordinates.
     func focusAndExpose(at normalized: CGPoint) {
-        let portraitPoint = CGPoint(
-            x: min(max(normalized.y, 0.05), 0.95),
-            y: min(max(1 - normalized.x, 0.05), 0.95)
+        let clamped = CGPoint(
+            x: min(max(normalized.x, 0), 1),
+            y: min(max(normalized.y, 0), 1)
         )
-        sessionQueue.async { [weak self] in
-            guard let self, let device = self.device else { return }
-            do {
-                try device.lockForConfiguration()
-                defer { device.unlockForConfiguration() }
-                if device.isFocusPointOfInterestSupported {
-                    device.focusPointOfInterest = portraitPoint
-                    if device.isFocusModeSupported(.autoFocus) {
-                        device.focusMode = .autoFocus
-                    }
-                }
-                if device.isExposurePointOfInterestSupported {
-                    device.exposurePointOfInterest = portraitPoint
-                    if device.isExposureModeSupported(.autoExpose) {
-                        device.exposureMode = .autoExpose
-                    }
-                }
-                if device.isSubjectAreaChangeMonitoringEnabled {
-                    device.isSubjectAreaChangeMonitoringEnabled = false
-                }
-            } catch {
-                self.report(error.localizedDescription)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            var converted: CGPoint?
+            if let layer = self.previewLayer,
+               layer.connection != nil,
+               layer.bounds.width > 1,
+               layer.bounds.height > 1 {
+                let layerPoint = CGPoint(
+                    x: clamped.x * layer.bounds.width,
+                    y: clamped.y * layer.bounds.height
+                )
+                // Handles portrait rotation, front-camera mirroring, and aspect fill.
+                converted = layer.captureDevicePointConverted(fromLayerPoint: layerPoint)
+            }
+            self.sessionQueue.async { [weak self] in
+                guard let self, let device = self.device else { return }
+                let point = converted ?? Self.manualDevicePoint(portrait: clamped, position: device.position)
+                self.applyFocusAndExposure(
+                    on: device,
+                    at: point,
+                    focusMode: .autoFocus,
+                    exposureMode: .autoExpose,
+                    subjectAreaMonitoring: false
+                )
             }
         }
     }
 
-    /// Restores continuous focus and exposure after the target lock ends.
+    /// Restores continuous focus and exposure and re-enables subject area monitoring
+    /// after the target lock ends.
     func resetFocus() {
         sessionQueue.async { [weak self] in
             guard let self, let device = self.device else { return }
-            do {
-                try device.lockForConfiguration()
-                defer { device.unlockForConfiguration() }
-                if device.isFocusPointOfInterestSupported {
-                    device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
-                }
-                if device.isFocusModeSupported(.continuousAutoFocus) {
-                    device.focusMode = .continuousAutoFocus
-                }
-                if device.isExposurePointOfInterestSupported {
-                    device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
-                }
-                if device.isExposureModeSupported(.continuousAutoExposure) {
-                    device.exposureMode = .continuousAutoExposure
-                }
-            } catch {
-                self.report(error.localizedDescription)
-            }
+            self.applyFocusAndExposure(
+                on: device,
+                at: CGPoint(x: 0.5, y: 0.5),
+                focusMode: .continuousAutoFocus,
+                exposureMode: .continuousAutoExposure,
+                subjectAreaMonitoring: true
+            )
         }
+    }
+
+    /// Applies a focus and exposure point on the session queue. The device point space is
+    /// always landscape with the home button on the right, even in portrait.
+    private func applyFocusAndExposure(
+        on device: AVCaptureDevice,
+        at point: CGPoint,
+        focusMode: AVCaptureDevice.FocusMode,
+        exposureMode: AVCaptureDevice.ExposureMode,
+        subjectAreaMonitoring: Bool
+    ) {
+        let target = Self.clampDevicePoint(point)
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = target
+            }
+            if device.isFocusModeSupported(focusMode) {
+                device.focusMode = focusMode
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = target
+            }
+            if device.isExposureModeSupported(exposureMode) {
+                device.exposureMode = exposureMode
+            }
+            device.isSubjectAreaChangeMonitoringEnabled = subjectAreaMonitoring
+        } catch {
+            self.report(error.localizedDescription)
+        }
+    }
+
+    private static func clampDevicePoint(_ point: CGPoint) -> CGPoint {
+        CGPoint(
+            x: min(max(point.x, 0.05), 0.95),
+            y: min(max(point.y, 0.05), 0.95)
+        )
+    }
+
+    /// Fallback used only until the preview layer has a connection and bounds.
+    /// Portrait view (x right, y down) to landscape-home-right device space:
+    /// back preview is rotated 90° and not mirrored, front preview is rotated 90° and mirrored.
+    static func manualDevicePoint(portrait normalized: CGPoint, position: AVCaptureDevice.Position) -> CGPoint {
+        let x = min(max(normalized.x, 0), 1)
+        let y = min(max(normalized.y, 0), 1)
+        let raw: CGPoint
+        switch position {
+        case .front:
+            raw = CGPoint(x: y, y: x)
+        default:
+            raw = CGPoint(x: y, y: 1 - x)
+        }
+        return clampDevicePoint(raw)
     }
 
     func toggleFlash() {

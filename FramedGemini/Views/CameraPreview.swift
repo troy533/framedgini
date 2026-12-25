@@ -4,12 +4,14 @@ import AVFoundation
 /// Edge-to-edge camera preview backed by AVCaptureVideoPreviewLayer.
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
+    var onLayerReady: ((AVCaptureVideoPreviewLayer) -> Void)? = nil
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
         view.backgroundColor = .black
         view.videoPreviewLayer.session = session
         view.videoPreviewLayer.videoGravity = .resizeAspectFill
+        onLayerReady?(view.videoPreviewLayer)
         return view
     }
 

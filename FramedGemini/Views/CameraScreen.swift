@@ -128,7 +128,9 @@ struct CameraScreen: View {
             Color.black.ignoresSafeArea()
 
             if camera.isAuthorized {
-                CameraPreview(session: camera.session)
+                CameraPreview(session: camera.session, onLayerReady: { layer in
+                    camera.attachPreviewLayer(layer)
+                })
                     .ignoresSafeArea()
             } else {
                 LinearGradient(
