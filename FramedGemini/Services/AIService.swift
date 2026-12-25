@@ -14,7 +14,7 @@ enum AIService {
         cacheKey: String? = nil
     ) async -> AIOutcome<AISceneAnalysis> {
         let local = AISceneAnalysis(summary: "Scene analyzed.")
-        guard let image, config.canUseGemini else {
+        guard image != nil, config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
@@ -44,7 +44,7 @@ enum AIService {
         config: AIConfig
     ) async -> AIOutcome<LookPromptResult> {
         let local = LookPromptResult(vibe: text, explanation: "", recipe: AIRecipe())
-        guard let image, config.canUseGemini else {
+        guard image != nil, config.canUseGemini else {
             let note = config.offline ? GeminiError.offline.note : GeminiError.missingKey.note
             return AIOutcome(value: local, usedOffline: true, note: note)
         }
